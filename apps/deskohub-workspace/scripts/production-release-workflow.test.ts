@@ -1,0 +1,273 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { Schema } from "effect";
+import { readJsonFile } from "@/shared/testing/json-file.test-utils";
+import {
+  findStepByName,
+  parseWorkflow,
+  type WorkflowStep,
+  workflowStepNames,
+} from "./shared/workflow-contract";
+
+const workflowPath = resolve(
+  import.meta.dir,
+  "../../../.github/workflows/deploy-workspace-production.yml"
+);
+
+const doc = parseWorkflow(workflowPath);
+const cutover = doc.jobs.cutover;
+const stepNames = workflowStepNames(doc);
+const allSteps = Object.values(doc.jobs).flatMap((job) => job.steps ?? []);
+const rawWorkflow = readFileSync(workflowPath, "utf8");
+const stepByName = (name: string): WorkflowStep => {
+  const step = findStepByName(doc, name);
+  if (step === undefined) throw new Error(`workflow has no step "${name}"`);
+  return step;
+};
+
+const stepIndexOfName = (name: string): number => stepNames.indexOf(name);
+
+describe("deploy-workspace-production workflow", () => {
+  test("stages both deployments and migrates before either provider can cut over", () => {
+    expect(doc.jobs["vercel-baseline"].if).toContain("github.ref_protected");
+    expect(doc.jobs["gcp-baseline"].needs).toBe("vercel-baseline");
+    expect(doc.jobs["vercel-build"].needs).toEqual([
+      "vercel-baseline",
+      "gcp-baseline",
+    ]);
+    expect(doc.jobs["gcp-stage"].needs).toEqual([
+      "vercel-baseline",
+      "vercel-build",
+    ]);
+    expect(doc.jobs["migrate-and-verify"].needs).toEqual([
+      "vercel-baseline",
+      "vercel-build",
+      "gcp-stage",
+    ]);
+    expect(doc.jobs["migrate-and-verify"].if).toContain(
+      "needs.gcp-stage.result == 'success'"
+    );
+    expect(doc.jobs["migrate-and-verify"].if).toContain(
+      "needs.gcp-stage.result == 'skipped' && needs.vercel-baseline.outputs.backend-deploy == 'false'"
+    );
+    expect(cutover.needs).toEqual(["vercel-baseline", "migrate-and-verify"]);
+    expect(cutover.if).toContain(
+      "needs.migrate-and-verify.result == 'success'"
+    );
+    expect(cutover.permissions).toEqual({
+      contents: "read",
+      "id-token": "write",
+    });
+    expect(stepByName("Stage the immutable Cloud Run release").run).toContain(
+      'release stage --sha "$GITHUB_SHA" --image-digest "$IMAGE_DIGEST"'
+    );
+    expect(stepByName("Verify zero-traffic candidate health").run).toContain(
+      '[[ "$anonymous_status" == 403 ]]'
+    );
+    expect(stepByName("Stage the immutable Cloud Run release").run).toContain(
+      'has("active") and .active == null'
+    );
+    expect(stepByName("Verify zero-traffic candidate health").if).toBe(
+      "steps.stage.outputs.candidate_url != ''"
+    );
+    expect(
+      stepIndexOfName("Verify zero-traffic candidate health")
+    ).toBeLessThan(stepIndexOfName("Migrate production database"));
+    expect(stepIndexOfName("Migrate production database")).toBeLessThan(
+      stepIndexOfName("Promote the staged Cloud Run release")
+    );
+  });
+
+  test("typechecks the Workspace on the runner because the Vercel build only builds", () => {
+    const workspaceTurbo = readJsonFile(
+      Schema.Struct({
+        tasks: Schema.Record(
+          Schema.String,
+          Schema.Struct({
+            dependsOn: Schema.optionalKey(Schema.Array(Schema.String)),
+          })
+        ),
+      }),
+      resolve(import.meta.dir, "../turbo.json")
+    );
+    const typecheckStep = stepByName("Typecheck Workspace");
+
+    expect(workspaceTurbo.tasks["build:compile"]?.dependsOn).not.toContain(
+      "typecheck"
+    );
+    expect(typecheckStep.run).toBe(
+      "bun turbo typecheck --filter=deskohub-workspace"
+    );
+    expect(stepIndexOfName("Typecheck Workspace")).toBeLessThan(
+      stepIndexOfName("Build staged production deployment")
+    );
+  });
+
+  test("probes staged auth readiness between migration and promotion", () => {
+    const migrationIndex = stepIndexOfName("Migrate production database");
+    const probeIndex = stepIndexOfName(
+      "Probe staged deployment auth readiness"
+    );
+    const cronsIndex = stepIndexOfName("Verify staged workspace crons");
+    const promoteIndex = stepIndexOfName(
+      "Promote the staged Vercel deployment"
+    );
+
+    expect(probeIndex).toBeGreaterThan(migrationIndex);
+    expect(probeIndex).toBeLessThan(promoteIndex);
+    expect(cronsIndex).toBeGreaterThan(probeIndex);
+    expect(cronsIndex).toBeLessThan(promoteIndex);
+  });
+
+  test("blocks promotion when the staged RPC probe fails", () => {
+    const probe = stepByName("Probe staged deployment auth readiness");
+    const promote = stepByName("Promote the staged Vercel deployment");
+    expect(probe.env?.WORKSPACE_EMAIL_PREFERENCES_TRANSPORT).toBe(
+      `\${{ needs.vercel-baseline.outputs.email-transport }}`
+    );
+    expect(probe["continue-on-error"]).toBeUndefined();
+    expect(promote.if).toBe("success() && !cancelled()");
+    expect(stepIndexOfName(probe.name ?? "")).toBeLessThan(
+      stepIndexOfName(promote.name ?? "")
+    );
+  });
+
+  test("exposes the protection secret only to the staged probe", () => {
+    // The job-level env must not carry the bypass secret; only the staged
+    // probe step receives it.
+    expect(Object.keys(cutover.env ?? {})).not.toContain(
+      "VERCEL_AUTOMATION_BYPASS_SECRET"
+    );
+    const secretOutsideProbe = allSteps
+      .filter((step) => step.name !== "Probe staged deployment auth readiness")
+      .some((step) =>
+        JSON.stringify(step.env ?? {}).includes("VERCEL_AUTOMATION_BYPASS")
+      );
+    expect(secretOutsideProbe).toBe(false);
+  });
+
+  test("runs both recovery steps inside the cutover job when the release was attempted and verification did not finish", () => {
+    expect(cutover.if).toContain("always()");
+    const promotion = stepByName("Promote the staged Cloud Run release");
+    const promoteScript = promotion.run ?? "";
+    expect(
+      promoteScript.indexOf("release verify-cutover-evidence")
+    ).toBeGreaterThan(-1);
+    expect(
+      promoteScript.indexOf("release verify-cutover-evidence")
+    ).toBeLessThan(promoteScript.indexOf("possibly_started=true"));
+    expect(promoteScript.indexOf("possibly_started=true")).toBeGreaterThan(-1);
+    expect(promoteScript.indexOf("possibly_started=true")).toBeLessThan(
+      promoteScript.indexOf("release promote")
+    );
+
+    const vercelRestore = stepByName(
+      "Restore and verify the recorded Vercel baseline"
+    );
+    const gcpRestore = stepByName(
+      "Restore and verify the recorded Cloud Run baseline"
+    );
+    for (const restore of [vercelRestore, gcpRestore]) {
+      expect(cutover.steps).toContain(restore);
+      expect(restore.if).toContain("always()");
+      expect(restore.if).toContain("steps.verified.outcome != 'success'");
+      expect(restore["continue-on-error"]).toBeUndefined();
+      expect(restore["timeout-minutes"]).toBeGreaterThan(0);
+    }
+    const restoresUnverified =
+      "always() && steps.verified.outcome != 'success'";
+    expect(vercelRestore.if?.replaceAll(/\s+/g, " ")).toBe(
+      [
+        restoresUnverified,
+        "&& (steps.promote-vercel.outputs.promotion_state == 'possibly-started'",
+        "|| steps.promote-vercel.outputs.promotion_state == 'recovery-needed'",
+        "|| steps.promote-vercel.outputs.promoted == 'true')",
+      ].join(" ")
+    );
+    expect(vercelRestore.run).toContain("workspace-vercel-baseline.json");
+    const gcpRecoveryCondition = `${restoresUnverified} && steps.promote-gcp.outputs.possibly_started == 'true'`;
+    expect(gcpRestore.if?.replaceAll(/\s+/g, " ")).toBe(gcpRecoveryCondition);
+    expect(
+      stepByName("Refresh production Google Cloud credentials for recovery").if
+    ).toBe(gcpRestore.if);
+    expect(gcpRestore.run).toContain("workspace-gcp-baseline.json");
+    expect(gcpRestore.run).toContain("workspace-gcp-staged.json");
+
+    const recoveryError = stepByName(
+      "Report an unverified production rollback"
+    );
+    expect(recoveryError.if).toContain("steps.restore-vercel.outcome");
+    expect(recoveryError.if).toContain("steps.restore-gcp.outcome");
+    expect(recoveryError.run).toContain("recovery-needed");
+  });
+
+  test("promotes Cloud Run, verifies both providers, and commits before IndexNow", () => {
+    const ordered = [
+      "Verify the Vercel inputs before any promotion",
+      "Promote the staged Cloud Run release",
+      "Verify promoted Cloud Run health before Vercel cutover",
+      "Promote the staged Vercel deployment",
+      "Verify canonical Vercel smoke and cron convergence",
+      "Verify canonical Cloud Run health",
+      "Commit the verified production cutover",
+      "Restore and verify the recorded Vercel baseline",
+      "Restore and verify the recorded Cloud Run baseline",
+      "Submit published pages to IndexNow",
+    ];
+    const positions = ordered.map(stepIndexOfName);
+    expect(positions.every((index) => index >= 0)).toBe(true);
+    expect(positions).toEqual([...positions].sort((a, b) => a - b));
+    const commit = stepByName("Commit the verified production cutover");
+    expect(commit.if).toContain("steps.smoke-vercel.outcome == 'success'");
+    expect(commit.if).toContain("steps.smoke-gcp.outcome == 'success'");
+    const indexNow = stepByName("Submit published pages to IndexNow");
+    expect(indexNow.if).toBe("steps.verified.outcome == 'success'");
+    expect(indexNow["continue-on-error"]).toBe(true);
+    expect(indexNow["timeout-minutes"]).toBeGreaterThan(0);
+  });
+
+  test("reserves time for both cutover finalizers", () => {
+    for (const step of cutover.steps ?? []) {
+      if (step.uses || step.run?.match(/\b(bun|curl)\b/)) {
+        expect(step["timeout-minutes"], step.name ?? step.uses).toBeGreaterThan(
+          0
+        );
+      }
+    }
+    expect(
+      stepByName("Restore and verify the recorded Vercel baseline")[
+        "timeout-minutes"
+      ]
+    ).toBeGreaterThan(20);
+    const boundedStepMinutes = (cutover.steps ?? []).reduce(
+      (total, step) => total + (step["timeout-minutes"] ?? 0),
+      0
+    );
+    expect(Number(cutover["timeout-minutes"])).toBeGreaterThan(
+      boundedStepMinutes
+    );
+  });
+
+  test("keeps GitHub free of Better Auth, Resend, and mail authority", () => {
+    expect(rawWorkflow.includes("WORKSPACE_E2E_RESEND_API_KEY")).toBe(false);
+    expect(rawWorkflow.includes("EMAIL_API_KEY")).toBe(false);
+    expect(rawWorkflow.includes("BETTER_AUTH")).toBe(false);
+  });
+
+  test("exposes the Neon API key only to the production migration", () => {
+    // Dependency install and the Next build run third-party code, so the
+    // database-admin credential stays scoped to the one step that uses it.
+    for (const job of Object.values(doc.jobs)) {
+      expect(Object.keys(job.env ?? {})).not.toContain("NEON_API_KEY");
+    }
+    const keyOutsideMigration = allSteps
+      .filter((step) => step.name !== "Migrate production database")
+      .some((step) => JSON.stringify(step.env ?? {}).includes("NEON_API_KEY"));
+    expect(keyOutsideMigration).toBe(false);
+  });
+
+  test("never sends a production magic link as a release probe", () => {
+    expect(rawWorkflow.includes("sign-in/magic-link")).toBe(false);
+  });
+});
