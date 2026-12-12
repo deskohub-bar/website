@@ -1,0 +1,22 @@
+export {
+  type AdminCalendarSale,
+  type AdminCustomerProfile,
+  type AdminDiscount,
+  type AdminDiscountCode,
+  type AdminDiscountCodeClaim,
+  type AdminDiscountCodeDetail,
+  type AdminDiscountGroup,
+  type AdminVoucher,
+  type AdminVoucherClaim,
+  type AdminVoucherDetail,
+  DiscountAdminAudienceError,
+  type DiscountAdminCodesPage,
+  DiscountAdminConflictError,
+  type DiscountAdminDashboard,
+  DiscountAdministration,
+  DiscountAdminNotFoundError,
+  type DiscountAdminSalesPage,
+  DiscountAdminServiceDatesError,
+  type DiscountAdminVouchersPage,
+} from "@deskohub/workspace-backend/features/discounts/admin/discount-administration.service";
+export type { AdminDotyposCustomer } from "@/features/administration/customer-identity";

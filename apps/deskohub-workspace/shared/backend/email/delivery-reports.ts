@@ -1,0 +1,17 @@
+export {
+  type DeliveryReport,
+  DeliveryReportError,
+  type DeliveryReportEvent,
+  type DeliveryReportHandler,
+  DeliveryRequestError,
+  deliveryReportEmailId,
+  deliveryReportEventId,
+  deliveryReportHandler,
+  deliveryReportHandlerOwningIgnores,
+  dispatchDeliveryReport,
+  ingestDeliveryReport,
+  processedDeliveryReport,
+  type ResendEmailId,
+  type ResendWebhookEventId,
+  type UnfilteredDeliveryReport,
+} from "@deskohub/workspace-backend/shared/backend/email/delivery-reports";

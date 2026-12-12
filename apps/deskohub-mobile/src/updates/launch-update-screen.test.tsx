@@ -1,0 +1,108 @@
+import { describe, expect, mock, test } from "bun:test";
+
+mock.module("../ui/launch-motion", () => ({ LaunchMotion: () => null }));
+
+import { StatusBar } from "expo-status-bar";
+import { ScrollView } from "react-native";
+import { AppLocaleProvider } from "../i18n/locale-context";
+import { m } from "../i18n/messages";
+import { LoadingIndicator } from "../ui/loading-indicator";
+import { loadingIndicatorLayout } from "../ui/loading-indicator-presentation";
+import {
+  elementTree,
+  find,
+  findAll,
+  flatStyle,
+  hostTree,
+  textOf,
+} from "../ui/testing/element-tree";
+import { Text } from "../ui/text";
+import { space } from "../ui/tokens";
+
+const { LaunchMotion } = await import("../ui/launch-motion");
+const { LaunchUpdateScreen, LaunchUpdateStatus } = await import(
+  "./launch-update-screen"
+);
+
+const renderedScreen = (
+  locale: "en-US" | "cs-CZ" = "en-US",
+  stage: "loading" | "landing" | "error" = "loading"
+) =>
+  elementTree(
+    LaunchUpdateScreen,
+    {
+      stage,
+      offer: {
+        requirement: "js",
+        activity: { kind: stage === "loading" ? "working" : "error" },
+        fallback: () => undefined,
+        prompt: undefined,
+        accept: () => undefined,
+        dismiss: () => undefined,
+        hostedByScreen: false,
+      },
+      onSettled: () => undefined,
+      onRevealed: () => undefined,
+    },
+    (node) => <AppLocaleProvider locale={locale}>{node}</AppLocaleProvider>
+  );
+
+test("anchors status below the resting die without displacing it", () => {
+  const style = flatStyle(find(renderedScreen(), ScrollView)?.props.style);
+  expect(style.top).toBe("50%");
+  expect(style.marginTop).toBe(
+    loadingIndicatorLayout("splash").dieHeight / 2 + space.xxl
+  );
+});
+test("waits for landing before showing retry and browser actions on a still die", () => {
+  const landing = renderedScreen("en-US", "landing");
+  expect(find(landing, LaunchMotion)?.props.phase).toBe("settling");
+  expect(find(landing, ScrollView)).toBeUndefined();
+  const error = renderedScreen("en-US", "error");
+  expect(find(error, StatusBar)?.props.style).toBe("light");
+  expect(find(error, LaunchMotion)?.props.phase).toBe("error");
+  const content = hostTree(error, (node) => (
+    <AppLocaleProvider locale="en-US">{node}</AppLocaleProvider>
+  ));
+  const text = findAll(content, "Text").map(textOf);
+  expect(text).toContain(m.account_retry({}, { locale: "en-US" }));
+  expect(text).toContain(m.update_browser({}, { locale: "en-US" }));
+});
+describe("LaunchUpdateScreen", () => {
+  test("announces the loading caption on the launch overlay", () => {
+    const tree = renderedScreen("en-US");
+    expect(find(tree, StatusBar)?.props.style).toBe("light");
+    const status = find(tree, Text);
+    if (status === undefined) throw new Error("Expected status text.");
+    expect(status.props.variant).toBe("title");
+    expect(status.props.tone).toBe("inverse");
+    expect(status.props.role).toBe("status");
+    expect(status.props["aria-live"]).toBe("polite");
+    expect(status.props.accessibilityLiveRegion).toBe("polite");
+    expect(textOf(status)).toBe(m.update_launching({}, { locale: "en-US" }));
+  });
+
+  test("localizes the updating status for the active locale", () => {
+    const tree = renderedScreen("cs-CZ");
+    const status = find(tree, Text);
+    if (status === undefined) throw new Error("Expected status text.");
+    expect(textOf(status)).toBe(m.update_launching({}, { locale: "cs-CZ" }));
+  });
+});
+
+describe("LaunchUpdateStatus", () => {
+  test("pairs the animated white splash die with an inverse polite status line", () => {
+    const message = m.update_launching({}, { locale: "en-US" });
+    const tree = elementTree(LaunchUpdateStatus, { message });
+
+    const indicator = find(tree, LoadingIndicator);
+    expect(indicator?.props).toEqual({
+      size: "splash",
+      tone: "white",
+    });
+
+    const status = find(tree, Text);
+    if (status === undefined) throw new Error("Expected status text.");
+    expect(textOf(status)).toBe(message);
+  });
+});
