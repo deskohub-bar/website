@@ -1,0 +1,291 @@
+import { describe, expect, test } from "bun:test";
+import {
+  desiredPreviewEnvironment,
+  environmentIdPattern,
+  previewEnvironmentId,
+  previewEnvironmentResources,
+  previewEnvironmentSecretId,
+  previewEnvironmentVersion,
+  previewFrontendPool,
+  previewFrontendPrincipal,
+  previewFrontendProvider,
+  previewImageRegistry,
+  previewRegistryProps,
+  previewRevisionTag,
+  sandboxSecretIdFromName,
+} from "./preview-environment.mjs";
+import {
+  manualPreviewRefusedServices,
+  nightlyWorkerServices,
+  previewAutomationQueues,
+  previewBackendBranchTag,
+  previewCacheInvalidationQueue,
+  previewTopicQueues,
+  taggedCloudRunOrigin,
+} from "./preview-generation";
+
+const repositoryId = 1015951989;
+const sha = (char: string) => char.repeat(40);
+const request = (prNumber: number, headSha = sha("a"), headRef = "feat/x") => ({
+  repository_id: repositoryId,
+  pr_number: prNumber,
+  head_sha: headSha,
+  head_ref: headRef,
+});
+
+/** Every name one environment owns, across all provider namespaces. */
+const ownedNames = (prNumber: number) => {
+  const resources = previewEnvironmentResources({ repositoryId, prNumber });
+  return [
+    ...Object.values(resources.services),
+    ...Object.values(resources.service_accounts),
+    ...Object.values(resources.queues),
+    resources.image_repository,
+    previewEnvironmentSecretId(resources.environment_id, "database"),
+    `${resources.state.stack}/${resources.state.stage}/`,
+  ];
+};
+
+describe("preview environment identity", () => {
+  test("scopes the ID to the repository and the PR", () => {
+    expect(previewEnvironmentId({ repositoryId, prNumber: 1878 })).toBe(
+      "wp-a272a6-1878"
+    );
+    expect(previewEnvironmentId({ repositoryId: 1, prNumber: 1878 })).not.toBe(
+      "wp-a272a6-1878"
+    );
+  });
+
+  test.each([
+    [{ repositoryId, prNumber: 0 }],
+    [{ repositoryId, prNumber: "12a" }],
+    [{ repositoryId, prNumber: 1_000_000_000 }],
+    [{ repositoryId: "x", prNumber: 1 }],
+  ])("refuses an unusable scope %#", (scope) => {
+    expect(() => previewEnvironmentId(scope)).toThrow();
+  });
+
+  test("gives concurrent PRs disjoint names, even where one number prefixes another", () => {
+    const prs = [1, 12, 123, 1878, 999_999_999];
+    const names = prs.flatMap(ownedNames);
+    expect(new Set(names).size).toBe(names.length);
+    for (const pr of prs) {
+      const { secret_prefix } = previewEnvironmentResources({
+        repositoryId,
+        prNumber: pr,
+      });
+      const others = prs.filter((other) => other !== pr).flatMap(ownedNames);
+      expect(others.filter((name) => name.startsWith(secret_prefix))).toEqual(
+        []
+      );
+    }
+  });
+
+  test("the frontend invokes only through a dedicated per-PR identity", () => {
+    const { service_accounts: accounts } = previewEnvironmentResources({
+      repositoryId,
+      prNumber: 1878,
+    });
+    expect(accounts["frontend-invoker"].split("@")).toEqual([
+      "wp-a272a6-1878-front-inv",
+      "deskohub-workspace-sandbox.iam.gserviceaccount.com",
+    ]);
+  });
+
+  test("never names a pilot, retired, nightly or production resource", () => {
+    const names = [1, 1878, 999_999_999].flatMap(ownedNames);
+    const reserved = new Set<string>([
+      ...manualPreviewRefusedServices,
+      ...Object.values(nightlyWorkerServices),
+      ...Object.values(previewAutomationQueues),
+      previewCacheInvalidationQueue.queueId,
+      ...Object.values(previewTopicQueues).map((queue) => queue.queueId),
+    ]);
+    for (const name of names) {
+      expect(reserved.has(name)).toBe(false);
+      expect(name.startsWith("workspace-")).toBe(false);
+    }
+  });
+
+  test("fits Cloud Run, IAM and tag limits at the largest PR number", () => {
+    const resources = previewEnvironmentResources({
+      repositoryId,
+      prNumber: 999_999_999,
+    });
+    for (const origin of Object.values(resources.service_origins)) {
+      expect(taggedCloudRunOrigin(origin, "c-0123456789abcdef")).toBeString();
+    }
+    for (const account of Object.values(resources.service_accounts)) {
+      expect(account.split("@")[0]?.length).toBeLessThanOrEqual(30);
+    }
+    const version = previewEnvironmentVersion(
+      resources.environment_id,
+      sha("f")
+    );
+    expect(version.image_tag.length).toBeLessThanOrEqual(128);
+    expect(version.revision_tag).toMatch(/^c-[0-9a-f]{16}$/);
+  });
+
+  test("revision tags identify a checked commit prefix across preview updates", () => {
+    const id = previewEnvironmentId({ repositoryId, prNumber: 1878 });
+    const commit = "0123456789abcdef" + "e".repeat(24);
+    const collision = "0123456789abcdef" + "0".repeat(24);
+    expect(previewRevisionTag(commit)).toBe("c-0123456789abcdef");
+    expect(previewEnvironmentVersion(id, commit).revision_tag).toBe(
+      previewRevisionTag(collision)
+    );
+    expect(previewRevisionTag(sha("d"))).not.toBe(previewRevisionTag(commit));
+    for (const invalid of [
+      commit.slice(0, 16),
+      commit.toUpperCase(),
+      commit + "0",
+      "",
+    ]) {
+      expect(() => previewRevisionTag(invalid)).toThrow();
+    }
+  });
+
+  test("refuses secret purposes that could reach into another PR's names", () => {
+    const id = previewEnvironmentId({ repositoryId, prNumber: 1 });
+    expect(previewEnvironmentSecretId(id, "dotypos-client-id")).toBe(
+      `${id}-dotypos-client-id`
+    );
+    for (const purpose of ["2-database", "", "-x", "Database", "a--b"]) {
+      expect(() => previewEnvironmentSecretId(id, purpose)).toThrow();
+    }
+  });
+});
+
+describe("preview environment version and branch", () => {
+  test("depends on the head SHA, not on the head ref", () => {
+    const first = desiredPreviewEnvironment(request(1878, sha("a"), "feat/x"));
+    const renamed = desiredPreviewEnvironment(
+      request(1878, sha("a"), "feat/y")
+    );
+    const pushed = desiredPreviewEnvironment(request(1878, sha("b"), "feat/x"));
+    expect(renamed.version).toEqual(first.version);
+    expect(renamed.resources).toEqual(first.resources);
+    expect(pushed.resources).toEqual(first.resources);
+    expect(pushed.version.image_tag).not.toBe(first.version.image_tag);
+  });
+
+  test("gives the same SHA on different PRs different images", () => {
+    const one = desiredPreviewEnvironment(request(1, sha("a")));
+    const two = desiredPreviewEnvironment(request(2, sha("a")));
+    expect(one.version.head_sha).toBe(two.version.head_sha);
+    expect(one.version.image_tag).not.toBe(two.version.image_tag);
+    expect(one.resources.image_repository).not.toBe(
+      two.resources.image_repository
+    );
+  });
+
+  test("owns the entire Docker repository across a PR's updates", () => {
+    const resources = desiredPreviewEnvironment(request(1878)).resources;
+    const name =
+      "projects/deskohub-workspace-sandbox/locations/europe-west1/repositories/wp-a272a6-1878-images";
+    const registryUri =
+      "europe-west1-docker.pkg.dev/deskohub-workspace-sandbox/wp-a272a6-1878-images";
+    expect(previewImageRegistry(resources.environment_id)).toEqual({
+      id: "wp-a272a6-1878-images",
+      name,
+      registryUri,
+      image: `${registryUri}/backend`,
+      packageName: `${name}/packages/backend`,
+    });
+    expect(resources.image_repository).toBe(`${registryUri}/backend`);
+    expect(previewRegistryProps({ repositoryId, prNumber: 1878 })).toEqual({
+      repositoryId: "wp-a272a6-1878-images",
+      location: resources.region,
+      format: "DOCKER",
+      mode: "STANDARD_REPOSITORY",
+      labels: resources.labels,
+      dockerConfig: { immutableTags: true },
+    });
+    for (const id of [
+      "wp-a272a6-0",
+      "workspace-api-preview",
+      "wp-a272a6-1/other",
+      "wp-a272a6-1\n",
+    ]) {
+      expect(() => previewImageRegistry(id)).toThrow();
+    }
+  });
+
+  test("binds the lease, Vercel and the integration's Neon branch to the live head ref", () => {
+    expect(desiredPreviewEnvironment(request(1878)).branch).toEqual({
+      head_ref: "feat/x",
+      lease_branch: "feat/x",
+      vercel_git_branch: "feat/x",
+      neon_branch_name: "preview/feat/x",
+      backend_branch_tag: previewBackendBranchTag("feat/x"),
+    });
+  });
+
+  test("refuses a malformed head", () => {
+    expect(() =>
+      desiredPreviewEnvironment(request(1, "A".repeat(40)))
+    ).toThrow();
+    expect(() =>
+      desiredPreviewEnvironment(request(1, sha("a"), "refs/heads/x"))
+    ).toThrow();
+  });
+});
+
+test("recognizes only complete Secret Manager names in the sandbox", () => {
+  const id = "wp-a272a6-17-database";
+  for (const project of ["deskohub-workspace-sandbox", "759037106024"]) {
+    expect(sandboxSecretIdFromName(`projects/${project}/secrets/${id}`)).toBe(
+      id
+    );
+  }
+  for (const name of [
+    undefined,
+    null,
+    123,
+    id,
+    `projects/759037106025/secrets/${id}`,
+    `projects/other/secrets/${id}`,
+    `projects/759037106024/secrets/${id}/versions/1`,
+    "projects/759037106024/secrets/",
+    `projects/759037106024/secrets/${"s".repeat(256)}`,
+    `projects/759037106024/secrets/${id}\n`,
+  ])
+    expect(sandboxSecretIdFromName(name)).toBeUndefined();
+});
+
+describe("preview frontend Workload Identity", () => {
+  test("names one deployment subject in the dedicated sandbox pool", () => {
+    expect(previewFrontendPool).toBe(
+      "projects/759037106024/locations/global/workloadIdentityPools/workspace-vercel-deployments"
+    );
+    expect(previewFrontendProvider).toBe(
+      `${previewFrontendPool}/providers/vercel`
+    );
+    expect(
+      environmentIdPattern.test(previewFrontendPool.split("/").at(-1) ?? "")
+    ).toBe(false);
+    expect(previewFrontendPrincipal("dpl_Synthetic1878")).toBe(
+      `principal://iam.googleapis.com/${previewFrontendPool}/subject/dpl_Synthetic1878`
+    );
+    expect(previewFrontendPrincipal(`dpl_${"a".repeat(64)}`)).toEndWith(
+      `/subject/dpl_${"a".repeat(64)}`
+    );
+  });
+
+  test.each([
+    ["no ID", "dpl_"],
+    ["a longer ID", `dpl_${"a".repeat(65)}`],
+    ["another prefix", "DPL_abc"],
+    ["a separator", "dpl_abc-def"],
+    ["a path", "dpl_abc/def"],
+    ["a trailing newline", "dpl_abc\n"],
+    ["a wildcard", "*"],
+    ["a boxed string", new String("dpl_abc")],
+    ["a number", 1878],
+    ["nothing", undefined],
+  ])("refuses %s", (_, deploymentId) => {
+    expect(() => previewFrontendPrincipal(deploymentId)).toThrow(
+      "Invalid deployment ID."
+    );
+  });
+});

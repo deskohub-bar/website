@@ -1,0 +1,691 @@
+// Per-PR identity of an on-demand Workspace preview environment.
+//
+// Every name here is derived from the repository and the PR alone, so each PR
+// owns a disjoint set of sandbox resources and two PRs never write to the same
+// one. The version is derived from the exact head SHA alone, so editing the
+// PR's flows or label never asks for another build. Branch bindings follow the
+// live head ref: the preview branch lease, the Vercel Git branch and the
+// integration-owned Neon branch.
+//
+// The trusted preview request resolver loads this module with nothing but
+// Node built-ins, so keep it free of package imports.
+import { previewBackendBranchTag, previewDeploymentIdPattern } from "./preview-identity.mjs";
+import { sha256Hex } from "./sha256.mjs";
+
+export const previewEnvironmentSchema = "workspace-preview-environment/v1";
+
+const project = "deskohub-workspace-sandbox";
+const projectNumber = "759037106024";
+const region = "europe-west1";
+
+export { project as previewSandboxProject, projectNumber as previewSandboxProjectNumber, region as previewSandboxRegion };
+
+/**
+ * Every per-PR name starts with this prefix. No pilot, nightly, production or
+ * other sandbox resource does: they all start with `workspace-`.
+ */
+export const previewEnvironmentPrefix = "wp-";
+
+/**
+ * Alchemy state of every per-PR stack. Separate from the manual pilot's
+ * `deskohub-workspace-sandbox-backend-preview-state`; each PR is its own stage.
+ */
+export const previewEnvironmentState = {
+  bucket: `${project}-preview-environments-state`,
+  stack: "DeskohubWorkspacePreviewEnvironment",
+};
+
+// Images must exist before the first service rollout and outlive its final
+// revision. Give their Alchemy stack the same PR stage in a separate prefix.
+export const previewRegistryStack = "DeskohubWorkspacePreviewRegistry";
+export const previewRegistryLogicalId = "PreviewImageRepository";
+
+/** GCP label keys that tie a resource to one PR's environment. */
+export const previewEnvironmentLabels = {
+  environment: "deskohub-preview-environment",
+  repository: "deskohub-preview-repository",
+  pr: "deskohub-preview-pr",
+  commit: "deskohub-preview-commit",
+};
+
+/** Queue suffixes, one per topic the preview delivers through Cloud Tasks. */
+export const previewEnvironmentQueueTopics = {
+  "workspace-cache-invalidation": "cache-invalidation",
+  "workspace-email-automation-unit": "email-automation-unit",
+  "workspace-paid-fulfillment": "paid-fulfillment",
+  "workspace-late-payment-recovery": "late-payment-recovery",
+  "workspace-reservation-hold-cleanup": "reservation-hold-cleanup",
+};
+
+/** @type {ReadonlyArray<keyof typeof previewEnvironmentQueueTopics>} */
+export const previewQueueTopics = Object.freeze(Object.keys(previewEnvironmentQueueTopics));
+
+/**
+ * A teardown keeps all but a prefix of the declared queues. Always return
+ * the canonical names. Do not iterate or invoke accessors on the input.
+ * @param {unknown} value
+ */
+export const remainingPreviewQueues = (value) => {
+  if (!Array.isArray(value)) return;
+  const length = Object.getOwnPropertyDescriptor(value, "length")?.value;
+  if (!Number.isSafeInteger(length) || length < 0 || length > previewQueueTopics.length) return;
+  if (Reflect.ownKeys(value).length !== length + 1) return;
+  const topics = previewQueueTopics.slice(previewQueueTopics.length - length);
+  for (const [index, topic] of topics.entries()) {
+    const own = Object.getOwnPropertyDescriptor(value, index);
+    if (!own || !("value" in own) || own.value !== topic) return;
+  }
+  return Object.freeze(topics);
+};
+
+export const previewCloudTasksAgent = `serviceAccount:service-${projectNumber}@gcp-sa-cloudtasks.iam.gserviceaccount.com`;
+
+const pascal = (suffix) =>
+  suffix
+    .split("-")
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join("");
+
+/** Update the task destination before its producers and the public API. */
+export const previewRolloutOrder = Object.freeze(/** @type {const} */ (["tasks-worker", "scheduler-worker", "api"]));
+
+/** Top-level Alchemy service IDs by preview role. */
+export const previewServiceLogicalIds = Object.freeze({
+  api: "PreviewEnvironmentApi",
+  "tasks-worker": "PreviewEnvironmentTasksWorker",
+  "scheduler-worker": "PreviewEnvironmentSchedulerWorker",
+});
+
+/** Top-level Alchemy IDs for the database secret and its direct grants. */
+export const previewDatabaseSecretLogicalIds = Object.freeze({
+  secret: "PreviewEnvironmentDatabaseSecret",
+  accessors: Object.freeze({
+    api: "PreviewEnvironmentDatabaseSecretAccessorApi",
+    worker: "PreviewEnvironmentDatabaseSecretAccessorWorker",
+  }),
+});
+
+/** Logical IDs of the environment's service accounts, by role. */
+export const previewAccountLogicalIds = Object.freeze({
+  api: "PreviewEnvironmentAccountApi",
+  worker: "PreviewEnvironmentAccountWorker",
+  "frontend-invoker": "PreviewEnvironmentAccountFrontendInvoker",
+  "tasks-invoker": "PreviewEnvironmentAccountTasksInvoker",
+  "scheduler-invoker": "PreviewEnvironmentAccountSchedulerInvoker",
+});
+
+/**
+ * The logical ID each topic's queue must have in the per-PR stack
+ * (`previewEnvironmentState.stack`, stage = environment ID), e.g.
+ * `PreviewEnvironmentQueueCacheInvalidation`. The stack declares each queue
+ * at the top level, so its row's FQN is the logical ID itself.
+ * @type {Readonly<Record<keyof typeof previewEnvironmentQueueTopics, string>>}
+ */
+export const previewQueueLogicalIds = Object.freeze(
+  Object.fromEntries(
+    Object.entries(previewEnvironmentQueueTopics).map(([topic, suffix]) => [
+      topic,
+      `PreviewEnvironmentQueue${pascal(suffix)}`,
+    ])
+  )
+);
+
+/** Logical IDs of the grants on the environment's tasks invoker. */
+export const previewQueueInvokerGrantLogicalIds = Object.freeze({
+  tokenCreator: "PreviewEnvironmentTasksInvokerTokenCreator",
+  actAs: Object.freeze({
+    api: "PreviewEnvironmentTasksInvokerActAsApi",
+    worker: "PreviewEnvironmentTasksInvokerActAsWorker",
+  }),
+});
+
+/** The entire first (draining) declaration, before service or enqueue grants. */
+export const previewFoundationLogicalIds = Object.freeze([
+  ...Object.values(previewAccountLogicalIds),
+  ...Object.values(previewQueueLogicalIds),
+  previewDatabaseSecretLogicalIds.secret,
+  ...Object.values(previewDatabaseSecretLogicalIds.accessors),
+  previewQueueInvokerGrantLogicalIds.tokenCreator,
+  ...Object.values(previewQueueInvokerGrantLogicalIds.actAs),
+]);
+
+/**
+ * Top-level Alchemy ID for one runtime's enqueue grant on a preview queue.
+ * @param {string} logicalId
+ * @param {"api" | "worker"} enqueuer
+ */
+export const previewQueueEnqueuerLogicalId = (logicalId, enqueuer) =>
+  `${logicalId}Enqueuer${pascal(enqueuer)}`;
+
+/**
+ * Map the producers declared by workspaceQueueContracts to PR runtimes.
+ * Both workers share one account. Hold cleanup deliberately narrows its
+ * contract: the contract lists both workers, but only the API schedules a
+ * cleanup (the tasks worker consumes and retries by response, the scheduler
+ * sweeps), so a PR's worker gets no enqueue grant on that queue. Production,
+ * sandbox, pilot and nightly deployments keep the contract's producers.
+ * Each listed runtime needs roles/cloudtasks.enqueuer on the topic's queue
+ * and roles/iam.serviceAccountUser on this PR's tasks invoker.
+ * @type {Readonly<Record<keyof typeof previewEnvironmentQueueTopics, readonly ("api" | "worker")[]>>}
+ */
+export const previewQueueEnqueuers = Object.freeze({
+  "workspace-cache-invalidation": Object.freeze(["api", "worker"]),
+  "workspace-email-automation-unit": Object.freeze(["worker"]),
+  "workspace-paid-fulfillment": Object.freeze(["api", "worker"]),
+  "workspace-late-payment-recovery": Object.freeze(["api", "worker"]),
+  "workspace-reservation-hold-cleanup": Object.freeze(["api"]),
+});
+
+// Keep these in sync with Workspace queue contracts. The protected Node
+// inventory cannot load the infrastructure package or its Effect runtime.
+/** @param {string} maxRetryDuration */
+const retry = (maxRetryDuration, maxAttempts = -1) => Object.freeze({
+  maxAttempts, maxRetryDuration, minBackoff: "60s", maxBackoff: "900s", maxDoublings: 4,
+});
+
+export const previewQueueRetryConfigs = Object.freeze({
+  "workspace-cache-invalidation": retry("3600s", 5),
+  "workspace-email-automation-unit": retry("604800s"),
+  "workspace-paid-fulfillment": retry("86400s"),
+  "workspace-late-payment-recovery": retry("604800s"),
+  "workspace-reservation-hold-cleanup": retry("3600s"),
+});
+
+const serviceSuffixes = {
+  api: "api",
+  "tasks-worker": "tasks",
+  "scheduler-worker": "scheduler",
+};
+
+/** The runtime identity and the sole direct invoker of each service. */
+export const previewServiceAccounts = /** @type {const} */ ({
+  api: { runtime: "api", invoker: "frontend-invoker" },
+  "tasks-worker": { runtime: "worker", invoker: "tasks-invoker" },
+  "scheduler-worker": { runtime: "worker", invoker: "scheduler-invoker" },
+});
+
+const accountSuffixes = {
+  api: "api",
+  worker: "worker",
+  "frontend-invoker": "front-inv",
+  "tasks-invoker": "tasks-inv",
+  "scheduler-invoker": "sched-inv",
+};
+
+const repositoryIdPattern = /^[1-9][0-9]{0,19}$/;
+const prNumberPattern = /^[1-9][0-9]{0,8}$/;
+const shaPattern = /^[0-9a-f]{40}$/;
+export const environmentIdPattern = /^wp-[0-9a-f]{6}-[1-9][0-9]{0,8}$/;
+const secretPurposePattern = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+// A Cloud Run service's tagged host, `<tag>---<service>-<project number>`, is
+// one DNS label of at most 63 characters, and tags are 18 characters long.
+const maxServiceName = 63 - "---".length - 18 - `-${projectNumber}`.length;
+const serviceAccountPattern = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
+const queuePattern = /^[a-z][a-z0-9-]{0,99}$/;
+
+class PreviewEnvironmentError extends Error {}
+
+const requireMatch = (pattern, value, what) => {
+  if (typeof value !== "string" || !pattern.test(value)) {
+    throw new PreviewEnvironmentError(`Invalid ${what}.`);
+  }
+  return value;
+};
+
+/**
+ * Artifact Registry cannot remove a tagged image under immutable tags.
+ * Give each PR its own repository so its whole history can be retired
+ * together once all references and ownership have been checked.
+ * @param {string} environmentId
+ */
+export const previewImageRegistry = (environmentId) => {
+  const id = `${requireMatch(environmentIdPattern, environmentId, "environment ID")}-images`;
+  const name = `projects/${project}/locations/${region}/repositories/${id}`;
+  const registryUri = `${region}-docker.pkg.dev/${project}/${id}`;
+  return {
+    id,
+    name,
+    registryUri,
+    image: `${registryUri}/backend`,
+    packageName: `${name}/packages/backend`,
+  };
+};
+
+/**
+ * The sandbox Workload Identity Pool that holds only Vercel deployment
+ * subjects: its single provider maps `google.subject` to the signed
+ * `deployment_id` of a Vercel OIDC token. The shared pilot pool maps
+ * `sub`, which every preview shares, and never grants a per-PR identity.
+ */
+export const previewFrontendPool = `projects/${projectNumber}/locations/global/workloadIdentityPools/workspace-vercel-deployments`;
+
+export const previewFrontendProvider = `${previewFrontendPool}/providers/vercel`;
+
+/** Top-level Alchemy ID of the PR's frontend Workload Identity grant. */
+export const previewFrontendGrantLogicalId =
+  "PreviewEnvironmentFrontendWorkloadIdentity";
+
+/** Only these new rows extend a settled draining foundation. */
+export const previewServiceInvokerLogicalIds = Object.freeze({
+  api: `${previewServiceLogicalIds.api}Invoker`,
+  "tasks-worker": `${previewServiceLogicalIds["tasks-worker"]}Invoker`,
+  "scheduler-worker": `${previewServiceLogicalIds["scheduler-worker"]}Invoker`,
+});
+
+export const previewInitialServiceGrantLogicalIds = Object.freeze([
+  previewServiceInvokerLogicalIds["tasks-worker"],
+  previewServiceInvokerLogicalIds["scheduler-worker"],
+  previewServiceInvokerLogicalIds.api,
+  previewFrontendGrantLogicalId,
+]);
+
+export const previewInitialServiceLogicalIds = Object.freeze([
+  ...Object.values(previewServiceLogicalIds),
+  ...Object.values(previewServiceInvokerLogicalIds),
+  previewFrontendGrantLogicalId,
+]);
+
+// The frontend grant depends on all three invocation grants. Retire that
+// trust first, then the API permission. Workers can still finish deliveries.
+export const previewAdmissionGrants = Object.freeze({
+  frontend: Object.freeze({
+    logicalId: previewFrontendGrantLogicalId,
+    parents: Object.freeze([
+      previewAccountLogicalIds["frontend-invoker"], ...Object.values(previewServiceInvokerLogicalIds),
+    ]),
+  }),
+  api: Object.freeze({
+    logicalId: previewServiceInvokerLogicalIds.api,
+    parents: Object.freeze([previewAccountLogicalIds["frontend-invoker"], previewServiceLogicalIds.api]),
+  }),
+});
+
+export const previewClosedServiceLogicalIds = Object.freeze(previewInitialServiceLogicalIds.filter(
+  (id) => id !== previewFrontendGrantLogicalId && id !== previewServiceInvokerLogicalIds.api,
+));
+
+/**
+ * The only dependencies Alchemy adds to the foundation during the first
+ * service deployment. An empty list means the row must stay at the same
+ * generation. Use the same edges to check individual writes and the final
+ * receipt once Alchemy releases its lease.
+ */
+export const previewInitialServiceDependents = (() => {
+  const edges = new Map(previewFoundationLogicalIds.map((id) => [id, []]));
+  for (const [role, { runtime, invoker }] of Object.entries(previewServiceAccounts)) {
+    const service = previewServiceLogicalIds[role];
+    edges.get(previewAccountLogicalIds[runtime]).push(service);
+    edges.get(previewDatabaseSecretLogicalIds.accessors[runtime]).push(service);
+    edges.get(previewAccountLogicalIds[invoker]).push(previewServiceInvokerLogicalIds[role]);
+  }
+  edges.get(previewAccountLogicalIds["frontend-invoker"]).push(previewFrontendGrantLogicalId);
+  return Object.freeze(Object.fromEntries(
+    [...edges].map(([id, dependents]) => [id, Object.freeze(dependents)]),
+  ));
+})();
+
+/**
+ * The declaration, settled row readers and retirement plans all identify
+ * the same five delivery grants. The secret name is the one returned by
+ * Secret Manager, spelled with the sandbox project number or ID.
+ * @param {ReturnType<typeof previewEnvironmentResources>} resources
+ * @param {typeof project | typeof projectNumber} parent
+ */
+export const previewDeliveryGrantProps = (resources, parent) => {
+  const accounts = resources.service_accounts;
+  const invoker = `projects/${project}/serviceAccounts/${accounts["tasks-invoker"]}`;
+  const runtimes = /** @type {const} */ (["api", "worker"]);
+  const secretId = previewEnvironmentSecretId(resources.environment_id, "database");
+  return [
+    ...runtimes.map((runtime) => ({
+      logicalId: previewDatabaseSecretLogicalIds.accessors[runtime],
+      props: /** @type {const} */ ({
+        kind: "secretmanager.secret",
+        name: `projects/${parent}/secrets/${secretId}`,
+        role: "roles/secretmanager.secretAccessor",
+        member: `serviceAccount:${accounts[runtime]}`,
+      }),
+    })),
+    {
+      logicalId: previewQueueInvokerGrantLogicalIds.tokenCreator,
+      props: /** @type {const} */ ({
+        kind: "iam.serviceAccount", name: invoker,
+        role: "roles/iam.serviceAccountTokenCreator", member: previewCloudTasksAgent,
+      }),
+    },
+    ...runtimes.map((runtime) => ({
+      logicalId: previewQueueInvokerGrantLogicalIds.actAs[runtime],
+      props: /** @type {const} */ ({
+        kind: "iam.serviceAccount", name: invoker,
+        role: "roles/iam.serviceAccountUser",
+        member: `serviceAccount:${accounts[runtime]}`,
+      }),
+    })),
+  ];
+};
+
+/**
+ * @param {ReturnType<typeof previewEnvironmentResources>} resources
+ * @param {keyof typeof previewServiceAccounts} role
+ * @returns {{kind: "run.service", name: string, role: "roles/run.invoker", member: string}}
+ */
+export const previewServiceGrantProps = (resources, role) => ({
+  kind: "run.service",
+  name: `projects/${project}/locations/${resources.region}/services/${resources.services[role]}`,
+  role: "roles/run.invoker",
+  member: `serviceAccount:${resources.service_accounts[previewServiceAccounts[role].invoker]}`,
+});
+
+/**
+ * @param {ReturnType<typeof previewEnvironmentResources>} resources
+ * @param {string} deploymentId
+ * @returns {{kind: "iam.serviceAccount", name: string, role: "roles/iam.workloadIdentityUser", member: string}}
+ */
+export const previewFrontendGrantProps = (resources, deploymentId) => ({
+  kind: "iam.serviceAccount",
+  name: `projects/${project}/serviceAccounts/${resources.service_accounts["frontend-invoker"]}`,
+  role: "roles/iam.workloadIdentityUser",
+  member: previewFrontendPrincipal(deploymentId),
+});
+
+/**
+ * Exact IAM.Member inputs and recorded attributes for one queue producer.
+ * @param {ReturnType<typeof previewEnvironmentResources>} resources
+ * @param {keyof typeof previewEnvironmentQueueTopics} topic
+ * @param {"api" | "worker"} account
+ * @returns {{kind: "cloudtasks.queue", name: string, role: "roles/cloudtasks.enqueuer", member: string}}
+ */
+export const previewQueueGrantProps = (resources, topic, account) => ({
+  kind: "cloudtasks.queue",
+  name: `projects/${project}/locations/${resources.region}/queues/${resources.queues[topic]}`,
+  role: "roles/cloudtasks.enqueuer",
+  member: `serviceAccount:${resources.service_accounts[account]}`,
+});
+
+/** The only additions when enabling publishers on a confirmed draining stage. */
+export const previewPublishingGrants = Object.freeze(previewQueueTopics.flatMap((topic) =>
+  previewQueueEnqueuers[topic].map((account) => Object.freeze({
+    topic, account, logicalId: previewQueueEnqueuerLogicalId(previewQueueLogicalIds[topic], account),
+  }))
+));
+export const previewPublishingLogicalIds = Object.freeze(previewPublishingGrants.map(({ logicalId }) => logicalId));
+export const previewPublishingDependents = (() => {
+  /** @type {Map<string, string[]>} */
+  const edges = new Map([...previewFoundationLogicalIds, ...previewInitialServiceLogicalIds].map((id) => [id, []]));
+  for (const { topic, account, logicalId } of previewPublishingGrants) {
+    edges.get(previewQueueLogicalIds[topic]).push(logicalId);
+    edges.get(previewAccountLogicalIds[account]).push(logicalId);
+  }
+  return Object.freeze(Object.fromEntries(
+    [...edges].map(([id, dependents]) => [id, Object.freeze(dependents)]),
+  ));
+})();
+
+/**
+ * @typedef {"grant" | "service" | "secret" | "account"} PreviewDeliveryStepKind
+ * @typedef {{ readonly logicalId: string, readonly parents: readonly string[] }} PreviewDeliveryRow
+ * @typedef {{
+ *   readonly id: string,
+ *   readonly kind: PreviewDeliveryStepKind,
+ *   readonly target: string,
+ *   readonly rows: readonly PreviewDeliveryRow[],
+ * }} PreviewDeliveryStep
+ */
+
+/**
+ * @param {string} id
+ * @param {PreviewDeliveryStepKind} kind
+ * @param {string} target
+ * @param {ReadonlyArray<readonly [string, readonly string[]]>} rows
+ * @returns {PreviewDeliveryStep}
+ */
+const deliveryStep = (id, kind, target, rows) => Object.freeze({
+  id, kind, target,
+  rows: Object.freeze(rows.map(([logicalId, parents]) => Object.freeze({
+    logicalId, parents: Object.freeze([...parents]),
+  }))),
+});
+
+const deliveryWorkers = /** @type {const} */ (["tasks-worker", "scheduler-worker"]);
+const tasksInvokerAccount = previewAccountLogicalIds["tasks-invoker"];
+const databaseSecret = previewDatabaseSecretLogicalIds.secret;
+
+/**
+ * Retires a closed, drained preview's remaining delivery one step at a time.
+ * The first step starts from the stack after its last queue is deleted. Each
+ * step removes only rows no later step's rows depend on; `parents` lists
+ * every direct upstream of a row in that stack, so those are exactly the
+ * edges its removal drops.
+ * @type {readonly PreviewDeliveryStep[]}
+ */
+export const previewDeliverySteps = Object.freeze([
+  ...deliveryWorkers.map((role) => deliveryStep(`${role}-invoker`, "grant", role, [[
+    previewServiceInvokerLogicalIds[role],
+    [previewServiceLogicalIds[role], previewAccountLogicalIds[previewServiceAccounts[role].invoker]],
+  ]])),
+  ...[...deliveryWorkers, /** @type {const} */ ("api")].map((role) => {
+    const { runtime } = previewServiceAccounts[role];
+    return deliveryStep(`${role}-service`, "service", role, [[
+      previewServiceLogicalIds[role],
+      [previewAccountLogicalIds[runtime], previewDatabaseSecretLogicalIds.accessors[runtime]],
+    ]]);
+  }),
+  deliveryStep("database-access", "grant", "database", Object.entries(previewDatabaseSecretLogicalIds.accessors).map(
+    ([runtime, id]) => [id, [databaseSecret, previewAccountLogicalIds[/** @type {"api" | "worker"} */ (runtime)]]],
+  )),
+  deliveryStep("database-secret", "secret", "database", [[databaseSecret, []]]),
+  deliveryStep("tasks-invocation", "grant", "tasks-invoker", [
+    [previewQueueInvokerGrantLogicalIds.tokenCreator, [tasksInvokerAccount]],
+    ...Object.entries(previewQueueInvokerGrantLogicalIds.actAs).map(([runtime, id]) => /** @type {const} */ ([
+      id, [tasksInvokerAccount, previewAccountLogicalIds[/** @type {"api" | "worker"} */ (runtime)]],
+    ])),
+  ]),
+  ...(/** @type {const} */ (["api", "worker", "tasks-invoker", "scheduler-invoker", "frontend-invoker"])).map(
+    (role) => deliveryStep(`${role}-account`, "account", role, [[previewAccountLogicalIds[role], []]]),
+  ),
+]);
+
+/** @type {ReadonlyMap<string, PreviewDeliveryStep>} */
+const deliveryStepsById = new Map(previewDeliverySteps.map((step) => [step.id, step]));
+
+/**
+ * The canonical step with exactly this ID, or undefined. Never coerces.
+ * @param {unknown} id
+ */
+export const previewDeliveryStep = (id) =>
+  typeof id === "string" ? deliveryStepsById.get(id) : undefined;
+
+/**
+ * The principal of exactly one Vercel deployment in the frontend pool.
+ * Fails for anything but a canonical deployment ID string.
+ * @param {unknown} deploymentId
+ */
+export const previewFrontendPrincipal = (deploymentId) =>
+  `principal://iam.googleapis.com/${previewFrontendPool}/subject/${requireMatch(previewDeploymentIdPattern, deploymentId, "deployment ID")}`;
+
+/**
+ * The environment ID of one PR in one repository: `wp-<repository>-<pr>`,
+ * where `<repository>` hashes the GitHub repository ID. Distinct PRs of a
+ * repository always get distinct IDs. Each name below appends `-<suffix>`
+ * starting with a letter to it, so one PR's names are never another's.
+ * @param {{ repositoryId: string | number, prNumber: string | number }} scope
+ */
+export const previewEnvironmentId = ({ repositoryId, prNumber }) => {
+  const repository = requireMatch(
+    repositoryIdPattern,
+    String(repositoryId),
+    "repository ID"
+  );
+  const pr = requireMatch(prNumberPattern, String(prNumber), "PR number");
+  const scope = sha256Hex(`github-repository:${repository}`).slice(0, 6);
+  return `${previewEnvironmentPrefix}${scope}-${pr}`;
+};
+
+/**
+ * The dedicated Secret Manager secret that holds one value of a PR's
+ * environment, such as `database`, `signing` or `dotypos-client-id`.
+ * @param {string} environmentId
+ * @param {string} purpose
+ */
+export const previewEnvironmentSecretId = (environmentId, purpose) =>
+  `${requireMatch(environmentIdPattern, environmentId, "environment ID")}-${requireMatch(secretPurposePattern, purpose, "secret purpose")}`;
+
+/**
+ * A fully qualified Secret Manager name may identify the sandbox by its
+ * project ID or number. A short ID alone cannot establish the project.
+ * @param {unknown} name
+ */
+export const sandboxSecretIdFromName = (name) => {
+  if (typeof name !== "string") return undefined;
+  const match = /^projects\/([a-z0-9-]+)\/secrets\/([A-Za-z0-9_-]{1,255})$/.exec(name);
+  if (!match || (match[1] !== project && match[1] !== projectNumber)) {
+    return undefined;
+  }
+  return match[2];
+};
+
+const mapValues = (record, map) =>
+  Object.fromEntries(
+    Object.entries(record).map(([key, value]) => [key, map(value)])
+  );
+
+/**
+ * Every sandbox resource name one PR's environment owns. Fails rather than
+ * return a name that breaks a provider's naming rules.
+ * @param {{ repositoryId: string | number, prNumber: string | number }} scope
+ */
+export const previewEnvironmentResources = (scope) => {
+  const id = previewEnvironmentId(scope);
+  const services = mapValues(serviceSuffixes, (suffix) => `${id}-${suffix}`);
+  const accounts = mapValues(accountSuffixes, (suffix) => `${id}-${suffix}`);
+  const queues = mapValues(
+    previewEnvironmentQueueTopics,
+    (suffix) => `${id}-${suffix}`
+  );
+  for (const name of Object.values(services)) {
+    if (name.length > maxServiceName) {
+      throw new PreviewEnvironmentError("Service name is too long.");
+    }
+  }
+  for (const name of Object.values(accounts)) {
+    requireMatch(serviceAccountPattern, name, "service account ID");
+  }
+  for (const name of Object.values(queues)) {
+    requireMatch(queuePattern, name, "queue ID");
+  }
+  return {
+    environment_id: id,
+    repository_id: String(scope.repositoryId),
+    pr_number: String(scope.prNumber),
+    project,
+    region,
+    services,
+    service_origins: mapValues(
+      services,
+      (name) => `https://${name}-${projectNumber}.${region}.run.app`
+    ),
+    service_accounts: mapValues(
+      accounts,
+      (name) => `${name}@${project}.iam.gserviceaccount.com`
+    ),
+    queues,
+    secret_prefix: `${id}-`,
+    state: { ...previewEnvironmentState, stage: id },
+    image_repository: previewImageRegistry(id).image,
+    labels: {
+      [previewEnvironmentLabels.environment]: id,
+      [previewEnvironmentLabels.repository]: String(scope.repositoryId),
+      [previewEnvironmentLabels.pr]: String(scope.prNumber),
+    },
+  };
+};
+
+/**
+ * Alchemy's ArtifactRegistry.Repository props across all heads of one PR.
+ * The provider adds its own stack, stage and logical ID labels on apply.
+ * @param {{ repositoryId: string | number, prNumber: string | number }} scope
+ */
+export const previewRegistryProps = (scope) => {
+  const resources = previewEnvironmentResources(scope);
+  return {
+    repositoryId: previewImageRegistry(resources.environment_id).id,
+    location: region,
+    format: "DOCKER",
+    mode: "STANDARD_REPOSITORY",
+    labels: resources.labels,
+    dockerConfig: { immutableTags: true },
+  };
+};
+
+/** Cloud Run tags and revision names share the same commit prefix.
+ * @param {string} headSha
+ */
+export const previewRevisionTag = (headSha) => {
+  requireMatch(shaPattern, headSha, "head SHA");
+  return `c-${headSha.slice(0, 16)}`;
+};
+
+/**
+ * The immutable version of a PR's environment at one head. It depends on the
+ * environment and the SHA only, never on flows, labels or the head ref.
+ * @param {string} environmentId
+ * @param {string} headSha
+ */
+export const previewEnvironmentVersion = (environmentId, headSha) => {
+  requireMatch(environmentIdPattern, environmentId, "environment ID");
+  const revision = previewRevisionTag(headSha);
+  return {
+    head_sha: headSha,
+    image_tag: `${environmentId}-${headSha}`,
+    revision_tag: revision,
+  };
+};
+
+/**
+ * What follows the PR's live head ref rather than its number. The preview
+ * branch lease and the Vercel Git branch are the head ref itself; the Neon
+ * integration owns `preview/<head ref>` and creates and deletes it.
+ * @param {string} headRef
+ */
+export const previewEnvironmentBranch = (headRef) => {
+  if (
+    typeof headRef !== "string" ||
+    headRef.length === 0 ||
+    headRef.length > 255 ||
+    headRef === "main" ||
+    headRef === "e2e/nightly" ||
+    headRef.startsWith("refs/")
+  ) {
+    throw new PreviewEnvironmentError("Invalid head ref.");
+  }
+  return {
+    head_ref: headRef,
+    lease_branch: headRef,
+    vercel_git_branch: headRef,
+    neon_branch_name: `preview/${headRef}`,
+    backend_branch_tag: previewBackendBranchTag(headRef),
+  };
+};
+
+/**
+ * The environment a validated preview request asks for. Derive it from a
+ * request the trusted resolver read from the live PR, never from one a caller
+ * supplies.
+ * @param {{ repository_id: string | number, pr_number: string | number, head_sha: string, head_ref: string }} request
+ */
+export const desiredPreviewEnvironment = (request) => {
+  const resources = previewEnvironmentResources({
+    repositoryId: request.repository_id,
+    prNumber: request.pr_number,
+  });
+  return {
+    schema: previewEnvironmentSchema,
+    environment_id: resources.environment_id,
+    resources,
+    version: previewEnvironmentVersion(
+      resources.environment_id,
+      request.head_sha
+    ),
+    branch: previewEnvironmentBranch(request.head_ref),
+  };
+};

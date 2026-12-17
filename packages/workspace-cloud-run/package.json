@@ -1,0 +1,37 @@
+{
+  "name": "@deskohub/workspace-cloud-run",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./preview-provider": "./src/preview-provider.mjs",
+    "./preview-environment": "./src/preview-environment.mjs",
+    "./preview-proof-target": "./src/preview-proof-target.ts",
+    "./preview-probe-exchange": "./src/preview-probe-exchange.ts",
+    "./preview-probe-target": "./src/preview-probe-target.ts",
+    "./preview-probe-response": "./src/preview-probe-response.ts",
+    "./preview-api-routes": "./src/preview-api-routes.ts",
+    "./preview-frontend-route": "./src/preview-frontend-route.ts",
+    "./preview-environment-proof": "./src/preview-environment-proof.ts",
+    "./preview-task-destination": "./src/preview-task-destination.ts",
+    "./preview-environment-plan": "./src/preview-environment-plan.mjs",
+    "./preview-generation": "./src/preview-generation.ts",
+    "./sandbox-probe": "./src/sandbox-probe/probe.ts",
+    "./sandbox-probe/email-preferences": "./src/sandbox-probe/email-preferences-rpcs.ts",
+    "./sandbox-probe/rpcs": "./src/sandbox-probe/probe-rpcs.ts",
+    "./service-role": "./src/service-role.ts",
+    "./sha256": "./src/sha256.mjs"
+  },
+  "scripts": {
+    "lint": "biome check .",
+    "test": "bun test",
+    "typecheck": "tsc --project tsconfig.json"
+  },
+  "dependencies": {
+    "@deskohub/workspace-rpc": "workspace:*",
+    "effect": "4.1.4"
+  },
+  "devDependencies": {
+    "typescript": "npm:@typescript/typescript6@6.0.2"
+  }
+}

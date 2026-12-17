@@ -1,0 +1,253 @@
+import { generationPattern } from "../../../packages/workspace-cloud-run/src/preview-provider.mjs";
+// Shared, generation-pinned reads of the per-PR Alchemy stage.
+import { canonicalDesired } from "./inventory-scope.mjs";
+import { accessTokenPattern, fail, hasExactKeys, isEmptyRecord, isObject, isString } from "./inventory-evidence.mjs";
+import { readProviderJson } from "./provider-read.mjs";
+import { previewEnvironmentState, previewSandboxProject } from "../../../packages/workspace-cloud-run/src/preview-environment.mjs";
+
+const storageApi = "https://storage.googleapis.com/storage/v1";
+
+// Rebuild the desired environment before any reads. Queue inventory reports
+// input failures separately, so leave transport checks outside this guard.
+export const canonicalPreviewStage = (desired) => {
+  const canonical = canonicalDesired(desired);
+  if (!canonical) return undefined;
+  const { project, region, state } = canonical.resources;
+  if (
+    project !== previewSandboxProject ||
+    region !== "europe-west1" ||
+    state.bucket !== previewEnvironmentState.bucket ||
+    state.stack !== previewEnvironmentState.stack ||
+    state.stage !== canonical.environment_id
+  ) return undefined;
+  return canonical;
+};
+
+export const previewStageReader = ({ desired, accessToken, request, now = Date.now } = {}) => {
+  const canonical = canonicalPreviewStage(desired);
+  if (
+    !canonical ||
+    typeof accessToken !== "string" ||
+    !accessTokenPattern.test(accessToken) ||
+    typeof request !== "function" ||
+    typeof now !== "function"
+  ) return undefined;
+  return { desired: canonical, accessToken, request, now };
+};
+
+/** One stack's folder for one stage: every key it writes, and nothing a sibling stage or stack writes. */
+export const previewStackPrefix = (stack, environmentId) => `${stack}/${environmentId}/`;
+
+/** The stage's own folder: every key the stage writes, and nothing a sibling stage writes. */
+export const previewStagePrefix = (environmentId) => previewStackPrefix(previewEnvironmentState.stack, environmentId);
+
+export const previewStateKey = (environmentId, logicalId) =>
+  `${previewStagePrefix(environmentId)}${logicalId}.json`;
+
+/**
+ * What one listing of the stage folder shows, for first-provision and
+ * teardown diagnostics:
+ * - `"absent"`: a successful listing with no object, either Google's
+ *   omitted `items` or an explicit empty list, and nothing else.
+ * - `"present"`: a successful listing naming exactly one object inside the
+ *   stage folder (a lease, a row, a nested key or the folder key itself),
+ *   optionally with a non-empty continuation token.
+ * - `"unknown"`: any other answer, any failed or uncertain read, and any
+ *   input the stage reader refuses. Never throws.
+ */
+export const observePreviewStage = async (options) => {
+  try {
+    const reader = previewStageReader(options);
+    if (!reader) return "unknown";
+    const { state } = reader.desired.resources;
+    const prefix = previewStagePrefix(state.stage);
+    const query = new URLSearchParams({
+      prefix,
+      maxResults: "1",
+      fields: "items(name),nextPageToken",
+    });
+    const { status, body } = await readProviderJson(
+      reader.request,
+      reader.accessToken,
+      `${storageApi}/b/${encodeURIComponent(state.bucket)}/o?${query}`,
+      { reason: "state-unreadable" }
+    );
+    if (status !== 200 || !isObject(body)) return "unknown";
+    // Google omits an empty `items`; accept that or an explicit empty list only.
+    if (isEmptyRecord(body)) return "absent";
+    if (!Array.isArray(body.items)) return "unknown";
+    if (hasExactKeys(body, ["items"]) && body.items.length === 0) return "absent";
+    const continued = hasExactKeys(body, ["items", "nextPageToken"]);
+    if (!hasExactKeys(body, ["items"]) && !(continued && isString(body.nextPageToken))) return "unknown";
+    if (body.items.length !== 1) return "unknown";
+    const [item] = body.items;
+    return isObject(item) && hasExactKeys(item, ["name"]) && typeof item.name === "string" &&
+      item.name.startsWith(prefix)
+      ? "present"
+      : "unknown";
+  } catch {
+    return "unknown";
+  }
+};
+
+/**
+ * Whether the stage holds no object at all, for a first-provision
+ * diagnostic. Only an `"absent"` observation reads as `true`.
+ */
+export const isEmptyPreviewStage = async (options) => (await observePreviewStage(options)) === "absent";
+
+export { generationPattern };
+const interruptedStatuses = new Set(["creating", "updating", "deleting", "replacing", "replaced"]);
+const settledStatuses = new Set(["created", "updated"]);
+const migratedLease = "migrated:dynamodb";
+
+/**
+ * Every object whose name starts with `prefix`, from one complete listing of
+ * at most `limit` objects, with the generation Cloud Storage reports. A partial
+ * (continued) or malformed listing fails; generations are left to the caller.
+ */
+export const listObjects = async (request, accessToken, bucket, prefix, limit = 10) => {
+  const query = new URLSearchParams({
+    prefix,
+    maxResults: String(limit),
+    fields: "items(name,generation),nextPageToken",
+  });
+  const { status, body } = await readProviderJson(
+    request,
+    accessToken,
+    `${storageApi}/b/${encodeURIComponent(bucket)}/o?${query}`,
+    { reason: "state-unreadable" }
+  );
+  if (status !== 200 || !isObject(body) || body.nextPageToken !== undefined) {
+    return fail("state-unreadable");
+  }
+  const { items = [] } = body;
+  if (!Array.isArray(items) || items.length > limit || !items.every((item) => isObject(item) && isString(item.name))) {
+    return fail("state-unreadable");
+  }
+  return items;
+};
+
+/**
+ * The generation of the one object named `key`, or `undefined` when a
+ * successful listing of the bucket shows none. A missing or unreadable
+ * bucket never reads as an absent object.
+ */
+export const listGeneration = async (request, accessToken, bucket, key) => {
+  const items = await listObjects(request, accessToken, bucket, key);
+  const matches = items.filter((item) => item.name === key);
+  if (matches.length === 0) return undefined;
+  const generation = String(matches[0].generation ?? "");
+  if (matches.length !== 1 || !generationPattern.test(generation)) {
+    return fail("state-unreadable");
+  }
+  return generation;
+};
+
+export const readObject = async (request, accessToken, bucket, key, generation) => {
+  const query = new URLSearchParams({ alt: "media", generation });
+  const { status, body } = await readProviderJson(
+    request,
+    accessToken,
+    `${storageApi}/b/${encodeURIComponent(bucket)}/o/${encodeURIComponent(key)}?${query}`,
+    { reason: "state-unreadable" }
+  );
+  // The listing named this generation; losing it means the state moved.
+  if (status === 404) return fail("state-changing");
+  if (status !== 200) return fail("state-unreadable");
+  return body;
+};
+
+// A migrated stage keeps its authoritative rows elsewhere.
+const holding = (lease, now) => {
+  if (!isObject(lease) || !isString(lease.token) || !Number.isFinite(lease.expiresAt)) {
+    return fail("state-malformed");
+  }
+  if (lease.token === migratedLease) return fail("state-unreadable");
+  return lease.expiresAt > now();
+};
+
+export const checkIdleLease = (lease, now) => {
+  if (holding(lease, now)) return fail("state-busy");
+};
+
+const currentLease = async ({ request, accessToken, state }) => {
+  const key = previewStateKey(state.stage, "__lease__");
+  const generation = await listGeneration(request, accessToken, state.bucket, key);
+  if (generation === undefined) return;
+  return readObject(request, accessToken, state.bucket, key, generation);
+};
+
+/** Fails while a deploy holds the stage's lease. */
+export const checkLease = async (input) => {
+  const lease = await currentLease(input);
+  if (lease !== undefined) checkIdleLease(lease, input.now);
+};
+
+// Used inside an apply. Renewals may change the generation. The original
+// holder must still own the unexpired lease. Only the Alchemy store can
+// establish that this holder is our run, just before it permits a write.
+export const requireSameLease = async (input) => {
+  const original = await currentLease(input);
+  if (!holding(original, Date.now)) return fail("state-changing");
+  return async () => {
+    const current = await currentLease(input);
+    if (!holding(current, Date.now) || current.token !== original.token) return fail("state-changing");
+  };
+};
+
+/** Require a settled top-level resource in the live stage, without adoption markers. */
+export const checkResourceRow = (row, { logicalId, resourceType }) => {
+  if (!isObject(row) || (row.kind !== undefined && row.kind !== "resource")) {
+    return fail("state-malformed");
+  }
+  if (interruptedStatuses.has(row.status)) return fail("state-interrupted");
+  if (!settledStatuses.has(row.status)) return fail("state-malformed");
+  if ("adopting" in row || "adoptionBlocked" in row) return fail("state-adopted");
+  if (
+    row.resourceType !== resourceType ||
+    row.logicalId !== logicalId ||
+    row.fqn !== logicalId ||
+    (row.namespace !== undefined && row.namespace !== null) ||
+    (row.providerMode !== undefined && row.providerMode !== "live") ||
+    (row.removalPolicy !== undefined && row.removalPolicy !== "destroy")
+  ) {
+    return fail("state-foreign");
+  }
+  if (!isObject(row.props) || !isObject(row.attr)) return fail("state-foreign");
+};
+
+export const noGrants = (value) => value === undefined || (Array.isArray(value) && value.length === 0);
+
+// Each read returns { key, identity }. An absent identity pins absence:
+// the key must still be missing on the second listing.
+export const readStableRows = async (reader, items, readRow, valid) => {
+  const { desired, request, accessToken, now } = reader;
+  const { state } = desired.resources;
+  await checkLease({ request, accessToken, state, now });
+  // Settle every read before judging, so no request outlives the call.
+  const settled = await Promise.allSettled(items.map((item) => readRow(item)));
+  if (!settled.every(({ status }) => status === "fulfilled")) return undefined;
+  const rows = settled.map(({ value }) => value);
+  const identities = rows.map(({ identity }) => identity);
+  if (!valid(identities)) return undefined;
+
+  const after = await Promise.allSettled(
+    rows.map(({ key }) => listGeneration(request, accessToken, state.bucket, key))
+  );
+  if (!after.every(({ status, value }, index) =>
+    status === "fulfilled" && value === identities[index]?.generation
+  )) return undefined;
+  await checkLease({ request, accessToken, state, now });
+  return identities;
+};
+
+export const readStableRoleIdentities = async (reader, roles, readRole, uniqueIdOf) => {
+  const identities = await readStableRows(
+    reader, roles,
+    (role) => readRole({ ...reader, role }),
+    (values) => new Set(values.map(uniqueIdOf)).size === roles.length
+  );
+  if (!identities) return undefined;
+  return Object.fromEntries(roles.map((role, index) => [role, identities[index]]));
+};
