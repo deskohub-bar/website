@@ -1,0 +1,20 @@
+import { useSegments } from "expo-router";
+import { accountDetailSection } from "../../../../src/account/account-gating";
+import { AccountIndexScreen } from "../../../../src/account/account-index-screen";
+import { useScreenVisited } from "../../../../src/routing/use-screen-visited";
+import { useViewport } from "../../../../src/ui/viewport";
+
+/**
+ * The Account root. Its stack mounts with the tabs (`accountTabOptions`), but
+ * the screen renders on its first visit, so it reads and announces nothing
+ * while another tab is in front.
+ */
+export default function AccountRoute() {
+  const visited = useScreenVisited();
+  const segments: readonly string[] = useSegments();
+  const { isExpanded } = useViewport();
+  const detail = accountDetailSection(segments);
+
+  if (!visited || (isExpanded && detail !== undefined)) return null;
+  return <AccountIndexScreen />;
+}

@@ -1,0 +1,81 @@
+import {
+  NexiWebhookRefused,
+  type NexiWebhookRequest,
+  nexiWebhookFailures,
+} from "@deskohub/workspace-rpc";
+import { Effect, Layer } from "effect";
+import { collectCacheInvalidationQueuingFailures } from "../../shared/frontend-invalidation-queue";
+import {
+  paymentAnalytics,
+  type RecordedPaymentAnalytics,
+  sendPaymentAnalytics,
+} from "./backend/analytics/captured-payment-analytics";
+import {
+  NexiWebhookProcessingError,
+  NexiWebhookService,
+} from "./backend/payment/nexi-webhook.service";
+import { PaymentRefundService } from "./backend/payment/payment-refund.service";
+import { PaymentRefundRepository } from "./backend/repositories/payment-refund.repository";
+import { WebhookEventRepository } from "./backend/repositories/webhook-event.repository";
+import { paymentSettlementRuntime } from "./checkout-payment-runtime";
+import { answerWebhookFailure, webhookFailure } from "./webhook-failure";
+
+const failureOf = (errorCode: string) =>
+  nexiWebhookFailures.find(
+    (failure) => errorCode === `nexi_webhook_${failure}`
+  ) ?? "transition_failed";
+
+/**
+ * Processes a Nexi notification with the reservation and pass-purchase
+ * payment handlers. Reservation fulfillment and late-payment recovery are
+ * queued, not run, on the `QueuePublisher` the handler runs with. The event is
+ * marked processed only after its message is queued, so a refused
+ * notification that is delivered again queues it again. Payment analytics
+ * are sent here, refused or not.
+ * A processed notification returns its cache tags; a refused one queues them
+ * for the website itself. An order kind without a handler here is refused
+ * before anything is written.
+ */
+export const processNexiWebhookRpc = Effect.fnUntraced(function* (
+  input: typeof NexiWebhookRequest.Type
+) {
+  const analytics: RecordedPaymentAnalytics[] = [];
+  const webhook = NexiWebhookService.Default.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        WebhookEventRepository.Default,
+        PaymentRefundService.Default.pipe(
+          Layer.provide(PaymentRefundRepository.Default)
+        )
+      )
+    ),
+    Layer.provide(
+      paymentSettlementRuntime({
+        provider: "nexi",
+        analytics: paymentAnalytics(analytics),
+      })
+    )
+  );
+  return yield* collectCacheInvalidationQueuingFailures(
+    Effect.gen(function* () {
+      const service = yield* NexiWebhookService;
+      const result = yield* service.processNotification(input.notification);
+      return {
+        result,
+        analytics: [],
+      };
+    }).pipe(
+      Effect.provide(webhook),
+      answerWebhookFailure(
+        (error) =>
+          new NexiWebhookRefused({
+            ...(error instanceof NexiWebhookProcessingError
+              ? webhookFailure(failureOf(error.errorCode), error)
+              : { failure: "transition_failed" }),
+            analytics: [],
+          })
+      ),
+      sendPaymentAnalytics(analytics)
+    )
+  );
+});

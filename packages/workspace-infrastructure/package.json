@@ -1,0 +1,30 @@
+{
+  "name": "@deskohub/workspace-infrastructure",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint": "cd ../.. && biome check packages/workspace-infrastructure",
+    "release": "bun release.run.ts",
+    "test": "bun test --parallel=3",
+    "test:shard-1": "bun test --parallel=3 --shard=1/2 --timings=./test-timings.json",
+    "test:shard-2": "bun test --parallel=3 --shard=2/2 --timings=./test-timings.json",
+    "typecheck": "tsc --project tsconfig.json"
+  },
+  "dependencies": {
+    "@alchemy.run/docker": "2.0.0-beta.87",
+    "@alchemy.run/gcp": "2.0.0-beta.87",
+    "@deskohub/workspace-cloud-run": "workspace:*",
+    "@deskohub/workspace-rpc": "workspace:*",
+    "@distilled.cloud/gcp": "1.0.0-rc.20",
+    "@effect/platform-bun": "4.1.4",
+    "@effect/platform-node": "4.1.4",
+    "alchemy": "2.0.0-beta.87",
+    "effect": "4.1.4",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@deskohub/test-email": "workspace:*",
+    "typescript": "npm:@typescript/typescript6@6.0.2"
+  }
+}

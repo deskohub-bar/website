@@ -1,0 +1,205 @@
+name: Mobile OTA update
+
+# Publishes the mobile app's JavaScript and assets to the production Expo
+# Updates server, but never before the server the app was written against is
+# live. This is the single production OTA publisher.
+#
+# It publishes the newest commit on main that the live server covers: the
+# commit of the last production release whose `cutover` job succeeded, plus the
+# commits after it up to the first that needs a server release itself. So it
+# runs when a server release ends, and on pushes to the app's own files. Those
+# start a release too, for the PWA, but the app doesn't wait for it. Every
+# other app input, `patches/` included, waits for its release.
+#
+# Each update records its commit. An app never replaces a newer one, and a
+# release that changes nothing in the app publishes nothing. Both jobs work the
+# commit out again from live state, so a late, replaced or rerun job never
+# publishes something older or too early.
+#
+# Installed builds only receive an update when their embedded native runtime
+# fingerprint matches the published commit's; native config or native module
+# changes still require a tagged `mobile-v*` APK release.
+on:
+  workflow_run:
+    workflows: [Deploy Workspace Production]
+    types: [completed]
+    branches: [main]
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/mobile-ota.yml"
+      - "apps/deskohub-mobile/app/**"
+      - "apps/deskohub-mobile/assets/**"
+      - "apps/deskohub-mobile/code-signing/**"
+      - "apps/deskohub-mobile/messages/**"
+      - "apps/deskohub-mobile/modules/**"
+      - "apps/deskohub-mobile/plugins/**"
+      - "apps/deskohub-mobile/project.inlang/**"
+      - "apps/deskohub-mobile/src/**"
+      - "apps/deskohub-mobile/app.config.ts"
+      - "apps/deskohub-mobile/app.json"
+      - "apps/deskohub-mobile/eas.json"
+      - "apps/deskohub-mobile/index.ts"
+      - "apps/deskohub-mobile/package.json"
+      - "apps/deskohub-mobile/tsconfig.json"
+      - "!**/*.md"
+      - "!**/*.test.*"
+      - "!**/*.spec.*"
+      - "!**/testing/**"
+      - "!**/*.web.*"
+      - "!apps/deskohub-mobile/src/auth/web-sign-in.ts"
+      - "!apps/deskohub-mobile/src/auth/web-sign-in-failure.ts"
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Publish exactly this commit (full SHA on main), even over a newer app. Not one whose server change was reverted since. Empty: the newest commit the live server covers."
+        type: string
+        default: ""
+      skip-server-check:
+        description: "Emergency: publish that commit without checking that its server release is live."
+        type: boolean
+        default: false
+
+permissions:
+  # Reads the server release's runs and jobs.
+  actions: read
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  decide:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      should-publish: ${{ steps.select.outputs.should-publish }}
+    steps:
+      # Explicit `ref: refs/heads/main` clears actions/checkout's event-SHA
+      # commit pin so `origin/main` reflects the live tip of main, even on stale
+      # reruns.
+      - &checkout-main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - &setup-bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+
+      - &install
+        run: bun install --frozen-lockfile
+
+      - &select
+        name: Select the commit the live server covers
+        id: select
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVENT_COMMIT: ${{ github.event.workflow_run.head_sha || github.event.after }}
+          COMMIT: ${{ inputs.commit }}
+          SKIP_SERVER_CHECK: ${{ inputs.skip-server-check }}
+        run: |
+          set -euo pipefail
+          options=()
+          if [[ "$SKIP_SERVER_CHECK" == true ]]; then
+            options+=(--skip-server-check)
+            echo "::warning title=Server check skipped::Nothing checked that this app's server release is live."
+          fi
+          bun apps/deskohub-mobile/scripts/release/mobile-ota-release.ts select \
+            --main origin/main \
+            --event-commit "$EVENT_COMMIT" \
+            --commit "$COMMIT" \
+            "${options[@]}" | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: decide
+    if: github.ref == 'refs/heads/main' && needs.decide.outputs.should-publish == 'true'
+    # Runs with nothing to publish never enter the queue, so they can't evict a
+    # waiting publish. Real ones run one at a time, and whichever survives
+    # publishes the newest covered commit.
+    concurrency:
+      group: mobile-ota-main
+      cancel-in-progress: false
+    # Holds only MOBILE_UPDATES_PUBLISH_TOKEN and BLOB_READ_WRITE_TOKEN, locked
+    # to branch main. Never uses mobile-release (which holds the Android
+    # signing keystore).
+    environment: mobile-ota
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # Matches eas.json's production profile so the resolved fingerprint matches
+    # release-signed APKs.
+    env:
+      MOBILE_UPDATES_CODE_SIGNING: required
+    steps:
+      - *checkout-main
+      - *setup-bun
+      - *install
+
+      # The server or main may have moved while this job waited.
+      - *select
+
+      - name: Check out the selected commit
+        if: &selected steps.select.outputs.should-publish == 'true'
+        env:
+          COMMIT: ${{ steps.select.outputs.commit }}
+        run: git checkout --detach "$COMMIT"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: *selected
+        with:
+          node-version: 22.23.2
+
+      - name: Install the selected commit's dependencies
+        if: *selected
+        run: bun install --frozen-lockfile
+
+      - name: Generate the app sources the APK build generated
+        if: *selected
+        working-directory: apps/deskohub-mobile
+        run: bun run eas-build-post-install
+
+      - name: Read what installed apps receive now
+        if: *selected
+        working-directory: apps/deskohub-workspace
+        env:
+          MOBILE_UPDATES_PUBLISH_TOKEN: ${{ secrets.MOBILE_UPDATES_PUBLISH_TOKEN }}
+          EXPO_PUBLIC_POSTHOG_KEY: ${{ vars.POSTHOG_PROJECT_TOKEN }}
+          EXPO_PUBLIC_POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
+        run: bun scripts/publish-mobile-update.ts --project ../deskohub-mobile --target https://workspace.deskohub.cz --published "$RUNNER_TEMP/published-apps.json"
+
+      - name: Decide which platforms need the selected commit
+        if: *selected
+        id: platforms
+        env:
+          COMMIT: ${{ steps.select.outputs.commit }}
+          REQUESTED: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          options=()
+          if [[ -n "$REQUESTED" ]]; then options+=(--republish); fi
+          bun apps/deskohub-mobile/scripts/release/mobile-ota-release.ts platforms \
+            --main origin/main \
+            --commit "$COMMIT" \
+            --published "$RUNNER_TEMP/published-apps.json" \
+            "${options[@]}" | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish the over-the-air update
+        if: steps.select.outputs.should-publish == 'true' && steps.platforms.outputs.platforms != ''
+        working-directory: apps/deskohub-workspace
+        env:
+          MOBILE_UPDATES_PUBLISH_TOKEN: ${{ secrets.MOBILE_UPDATES_PUBLISH_TOKEN }}
+          BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
+          EXPO_PUBLIC_POSTHOG_KEY: ${{ vars.POSTHOG_PROJECT_TOKEN }}
+          EXPO_PUBLIC_POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
+          PLATFORMS: ${{ steps.platforms.outputs.platforms }}
+        run: |
+          set -euo pipefail
+          read -ra platforms <<< "$PLATFORMS"
+          bun scripts/publish-mobile-update.ts --project ../deskohub-mobile \
+            --target https://workspace.deskohub.cz "${platforms[@]/#/--platform=}"
