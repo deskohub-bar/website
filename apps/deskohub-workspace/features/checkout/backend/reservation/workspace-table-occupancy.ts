@@ -1,0 +1,4 @@
+export {
+  toTableBookings,
+  workspaceBookingSeatCount,
+} from "@deskohub/workspace-backend/features/checkout/backend/reservation/workspace-table-occupancy";

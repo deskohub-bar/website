@@ -1,0 +1,15 @@
+export {
+  getReservationProductTitle,
+  getWorkspaceMeetingRoomDurationLabel,
+  getWorkspaceMeetingRoomDurationTitle,
+  getWorkspaceMeetingRoomProductTitle,
+  getWorkspaceOfficeProductTitle,
+  getWorkspaceProductMessage,
+  getWorkspaceProductMonitorTitle,
+  getWorkspaceProductTierTitle,
+  getWorkspaceTableProductTitle,
+  type WorkspaceProductTierCardMessages,
+  workspaceProductMonitorDescriptionMessages,
+  workspaceProductTierCardMessages,
+  workspaceProductTierMessages,
+} from "@deskohub/workspace-domain/features/checkout/product-catalog.i18n";

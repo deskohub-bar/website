@@ -1,0 +1,345 @@
+import { administrationCalendarDate } from "@deskohub/workspace-admin-api/calendar-date";
+import {
+  AdministrationCustomerMarketingConsent,
+  AdministrationCustomerSearchOutcome,
+  AdministrationCustomerSearchQuery,
+} from "@deskohub/workspace-admin-api/customers";
+import {
+  AdministrationDotyposCustomerId,
+  AdministrationDotyposDiscountGroupId,
+  AdministrationDotyposReservationId,
+  AdministrationNexiOrderId,
+  AdministrationPaymentAttemptId,
+  AdministrationWorkspaceReservationId,
+} from "@deskohub/workspace-admin-api/identifiers";
+import { AdministrationMoney } from "@deskohub/workspace-admin-api/money";
+import {
+  AdministrationPaymentAttemptState,
+  AdministrationPaymentRefundState,
+} from "@deskohub/workspace-admin-api/payment-attempts";
+import {
+  AdministrationReservationFamily,
+  AdministrationReservationPurpose,
+  AdministrationReservationSortDirection,
+  AdministrationReservationStatusGroup,
+} from "@deskohub/workspace-admin-api/reservations";
+import { AdministrationWithdrawalSettlement } from "@deskohub/workspace-admin-api/withdrawals";
+import { Schema } from "effect";
+import { Rpc, RpcGroup } from "effect/rpc";
+import { CallerContext, RequireAdministrator } from "./caller";
+
+const PositiveInt = Schema.Number.check(
+  Schema.isInt(),
+  Schema.isGreaterThanOrEqualTo(1)
+);
+
+const CustomerLifecycle = Schema.Literals(["active", "expired", "deleted"]);
+
+/** Whether the customer currently agrees to marketing email. */
+export const AdminMarketingConsentStatus = Schema.Literals([
+  "absent",
+  "active",
+  "withdrawn",
+]);
+
+const CoworkTier = Schema.Literals([
+  "basic",
+  "plus",
+  "profi",
+  "open-space",
+  "reserved-desk",
+]);
+
+/** The booked product, which the Admin UI names in the operator's language. */
+export const AdminReservationProduct = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("cowork"), tier: CoworkTier }),
+  Schema.Struct({ kind: Schema.Literal("meeting-room") }),
+  Schema.Struct({ kind: Schema.Literal("office") }),
+  Schema.Struct({ kind: Schema.Literal("table") }),
+]);
+
+/** A Dotypos customer as administration shows it, named when it was read. */
+export const AdminCustomerView = Schema.Struct({
+  id: AdministrationDotyposCustomerId,
+  displayName: Schema.String,
+  hasName: Schema.Boolean,
+  lifecycle: CustomerLifecycle,
+  email: Schema.NullOr(Schema.String),
+  phone: Schema.NullOr(Schema.String),
+});
+
+/** A customer's profile: as administration shows it, with its discount group. */
+export const AdminCustomerProfileView = Schema.Struct({
+  ...AdminCustomerView.fields,
+  discountGroupId: Schema.NullOr(AdministrationDotyposDiscountGroupId),
+});
+
+export const AdminCustomerSummary = Schema.Struct({
+  customer: Schema.NullOr(AdminCustomerView),
+  customerId: AdministrationDotyposCustomerId,
+  marketingConsent: AdminMarketingConsentStatus,
+  reservationCount: Schema.Number,
+  lastActivityAt: Schema.String,
+});
+
+const customerListCriteria = {
+  direction: Schema.optionalKey(AdministrationReservationSortDirection),
+  from: Schema.optionalKey(administrationCalendarDate),
+  to: Schema.optionalKey(administrationCalendarDate),
+  marketingConsent: Schema.optionalKey(AdminMarketingConsentStatus),
+  sort: Schema.optionalKey(Schema.Literals(["activity", "reservations"])),
+};
+
+export const AdminCustomerListRequest = Schema.Struct({
+  ...customerListCriteria,
+  page: Schema.optionalKey(PositiveInt),
+});
+
+/** The list's filters and order, without pages. */
+export const AdminCustomerExportRequest = Schema.Struct(customerListCriteria);
+
+export const AdminCustomerPage = Schema.Struct({
+  dateFilterUnavailable: Schema.Boolean,
+  items: Schema.Array(AdminCustomerSummary),
+  page: Schema.Number,
+  pageCount: Schema.Number,
+  total: Schema.Number,
+});
+
+export const AdminCustomerSearchResult = Schema.Struct({
+  kind: AdministrationCustomerSearchOutcome,
+  customers: Schema.Array(AdminCustomerView),
+});
+
+/** A findable customer, or none: deleted, expired, or unknown to Dotypos. */
+export const AdminCustomerLookup = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("found"),
+    customer: AdminCustomerProfileView,
+  }),
+  Schema.Struct({ kind: Schema.Literal("absent") }),
+]);
+
+export const AdminCustomerRequest = Schema.Struct({
+  customerId: AdministrationDotyposCustomerId,
+});
+
+export const AdminCustomerReservationsRequest = Schema.Struct({
+  customerId: AdministrationDotyposCustomerId,
+  page: Schema.optionalKey(PositiveInt),
+});
+
+/** A payment attempt as the Admin UI shows it. */
+export const AdminPaymentAttempt = Schema.Struct({
+  id: AdministrationPaymentAttemptId,
+  state: AdministrationPaymentAttemptState,
+  refundState: AdministrationPaymentRefundState,
+  providerOrderId: Schema.NullOr(AdministrationNexiOrderId),
+  provider: Schema.Literals(["nexi", "mock", "fio", "internal"]),
+  providerLabel: Schema.String,
+  stateLabel: Schema.String,
+  /** The hold cleanup gave up on the payment after the local payment window. */
+  abandoned: Schema.optionalKey(Schema.Boolean),
+  failureCode: Schema.NullOr(Schema.String),
+  amount: AdministrationMoney,
+  refundTarget: Schema.NullOr(AdministrationMoney),
+  refundedAmount: Schema.NullOr(AdministrationMoney),
+  refundedAt: Schema.NullOr(Schema.String),
+  createdAt: Schema.String,
+  providerOrderCreatedAt: Schema.NullOr(Schema.String),
+  updatedAt: Schema.String,
+});
+
+const ReservationStatusCode = Schema.Literals([
+  "recovering_payment",
+  "recovery_review",
+  "refunded",
+  "refund_required",
+  "cancellation_issue",
+  "abandoned",
+  "cancelled",
+  "confirmation_issue",
+  "cancelling",
+  "complete",
+  "expired",
+  "delivering_confirmation",
+  "confirming",
+  "payment_pending",
+  "payment_failed",
+  "payment_expired",
+  "awaiting_payment",
+  "starting",
+  "in_progress",
+  "withdrawn",
+]);
+
+const ReservationStatusNoteCode = Schema.Literals([
+  "needs_refund",
+  "recovery_in_progress",
+  "recovery_review",
+  "refunded",
+  "refund_required",
+  "payment_review",
+  "cancelled_in_dotypos",
+]);
+
+/** A Workspace reservation as Admin UI lists show it. */
+export const AdminReservationSummary = Schema.Struct({
+  id: AdministrationWorkspaceReservationId,
+  withdrawal: Schema.optionalKey(
+    Schema.Struct({
+      refundAmount: AdministrationMoney,
+      refundAmountDue: AdministrationMoney,
+      settlement: AdministrationWithdrawalSettlement,
+    })
+  ),
+  dotyposReservationId: Schema.NullOr(AdministrationDotyposReservationId),
+  customerId: AdministrationDotyposCustomerId,
+  customer: Schema.NullOr(AdminCustomerView),
+  liveDetailsAvailable: Schema.Boolean,
+  startsAt: Schema.NullOr(Schema.String),
+  endsAt: Schema.NullOr(Schema.String),
+  setupStartsAt: Schema.NullOr(Schema.String),
+  date: Schema.NullOr(Schema.String),
+  type: AdministrationReservationFamily,
+  product: AdminReservationProduct,
+  typeLabel: Schema.String,
+  purpose: Schema.NullOr(AdministrationReservationPurpose),
+  status: Schema.Struct({
+    group: AdministrationReservationStatusGroup,
+    code: ReservationStatusCode,
+    label: Schema.String,
+  }),
+  statusNote: Schema.NullOr(Schema.String),
+  /**
+   * A closed list to released websites, which reject the whole answer for a
+   * code they don't know. Send a new one in a field of its own.
+   */
+  statusNoteCode: Schema.NullOr(ReservationStatusNoteCode),
+  /**
+   * What a restore left unfinished, shown in place of the status note. Absent
+   * when nothing is, and from a backend that predates it.
+   */
+  restorationNoteCode: Schema.optionalKey(
+    Schema.Literals(["confirmed_in_dotypos", "restoration_unfinished"])
+  ),
+  createdAt: Schema.String,
+  latestPayment: Schema.NullOr(AdminPaymentAttempt),
+  updatedAt: Schema.String,
+});
+
+export const AdminCustomerReservationPage = Schema.Struct({
+  items: Schema.Array(AdminReservationSummary),
+  page: Schema.Number,
+  pageCount: Schema.Number,
+  total: Schema.Number,
+});
+
+export const AdminCustomerActivity = Schema.Struct({
+  reservations: Schema.Array(AdminReservationSummary),
+  reservationHistoryTruncated: Schema.Boolean,
+  transactions: Schema.Array(
+    Schema.Struct({
+      attempt: AdminPaymentAttempt,
+      reservation: Schema.Struct({
+        id: AdministrationWorkspaceReservationId,
+        typeLabel: Schema.String,
+        product: AdminReservationProduct,
+      }),
+    })
+  ),
+  transactionHistoryTruncated: Schema.Boolean,
+  stats: Schema.Struct({
+    reservationCount: Schema.Number,
+    favoriteProduct: Schema.NullOr(Schema.String),
+    favoriteReservationProduct: Schema.NullOr(AdminReservationProduct),
+    revenue: Schema.Array(AdministrationMoney),
+    discountSavings: Schema.Array(AdministrationMoney),
+  }),
+  marketingConsent: Schema.NullOr(AdministrationCustomerMarketingConsent),
+});
+
+/** A customer's reservations per day over the last 365 days, by product. */
+export const AdminCustomerReservationActivity = Schema.Struct({
+  from: administrationCalendarDate,
+  to: administrationCalendarDate,
+  /** Null when Dotypos couldn't be reached. */
+  dates: Schema.NullOr(
+    Schema.Array(
+      Schema.Struct({
+        date: administrationCalendarDate,
+        count: Schema.Number,
+        category: Schema.Literals([
+          "cowork-basic",
+          "cowork-plus",
+          "cowork-profi",
+          "cowork-open-space",
+          "cowork-reserved-desk",
+          "meeting-room",
+          "office",
+          "table",
+        ]),
+      })
+    )
+  ),
+});
+
+/** The customer records or Dotypos couldn't be read. */
+export class AdminCustomersUnavailable extends Schema.TaggedError<AdminCustomersUnavailable>()(
+  "AdminCustomersUnavailable",
+  {}
+) {}
+
+/** Some customer the export matches couldn't be read in full. */
+export class AdminCustomerExportUnavailable extends Schema.TaggedError<AdminCustomerExportUnavailable>()(
+  "AdminCustomerExportUnavailable",
+  {}
+) {}
+
+/**
+ * Customer administration: the customer list, search, a customer's profile,
+ * activity and reservations, and the list export. Every call needs a current
+ * administrator grant.
+ */
+export class AdminCustomersRpcs extends RpcGroup.make(
+  Rpc.make("AdminCustomers.listCustomers", {
+    payload: AdminCustomerListRequest,
+    success: AdminCustomerPage,
+    error: AdminCustomersUnavailable,
+  }),
+  Rpc.make("AdminCustomers.searchCustomers", {
+    payload: AdministrationCustomerSearchQuery,
+    success: AdminCustomerSearchResult,
+    error: AdminCustomersUnavailable,
+  }),
+  Rpc.make("AdminCustomers.getCustomer", {
+    payload: AdminCustomerRequest,
+    success: AdminCustomerLookup,
+    error: AdminCustomersUnavailable,
+  }),
+  Rpc.make("AdminCustomers.getCustomerActivity", {
+    payload: AdminCustomerRequest,
+    success: AdminCustomerActivity,
+    error: AdminCustomersUnavailable,
+  }),
+  Rpc.make("AdminCustomers.getCustomerReservationActivity", {
+    payload: AdminCustomerRequest,
+    success: AdminCustomerReservationActivity,
+    error: AdminCustomersUnavailable,
+  }),
+  Rpc.make("AdminCustomers.listCustomerReservations", {
+    payload: AdminCustomerReservationsRequest,
+    success: AdminCustomerReservationPage,
+    error: AdminCustomersUnavailable,
+  }),
+  Rpc.make("AdminCustomers.exportCustomers", {
+    payload: AdminCustomerExportRequest,
+    success: Schema.Array(AdminCustomerSummary),
+    error: Schema.Union([
+      AdminCustomerExportUnavailable,
+      AdminCustomersUnavailable,
+    ]),
+  })
+)
+  .middleware(RequireAdministrator)
+  .middleware(CallerContext) {}

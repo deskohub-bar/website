@@ -1,0 +1,11 @@
+{
+  "$schema": "../../node_modules/@effect/tsgo/schema.json",
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "composite": false,
+    "noEmit": true
+  },
+  "files": ["src/workspace-ports.typecheck.ts"],
+  "include": ["src/**/*.ts"]
+}

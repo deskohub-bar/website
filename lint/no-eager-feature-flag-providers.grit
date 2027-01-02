@@ -1,0 +1,21 @@
+engine biome(1.0)
+language js(typescript, jsx)
+
+// The Workspace feature flag service is imported by client-reachable modules,
+// through the backend module that defines it, so both load their server-only
+// providers with dynamic `import()` on first use.
+file($name, $body) where {
+  $name <: r".*(?:apps/deskohub-workspace|packages/workspace-backend/src)/features/feature-flags/backend/workspace-feature-flag\.service\.ts$",
+  $body <: contains bubble {
+    JsImport() as $import where {
+      $import <: contains JsModuleSource() as $source where {
+        $source <: r"^['\"](?:server-only|\./node|\./node-feature-flags|\./standalone-feature-flag-sources|\./subject|\./workspace-feature-flag-sources\.server)['\"]$"
+      },
+      register_diagnostic(
+        span = $import,
+        message = "Load server-only feature flag providers lazily with a dynamic import instead of a static import.",
+        severity = "error"
+      )
+    }
+  }
+}

@@ -1,0 +1,2168 @@
+import { supportedLocales } from "@deskohub/i18n/locale-registry";
+import { Context, Effect, Option, Schema, Struct } from "effect";
+import type { HttpMethod } from "effect/http";
+import {
+  HttpApi,
+  HttpApiEndpoint,
+  HttpApiGroup,
+  HttpApiMiddleware,
+  HttpApiSchema,
+  HttpApiSecurity,
+} from "effect/http-api";
+import { administrationInputParseOptions } from "./administration-input-parse-options";
+import {
+  AdministrationOperationBehavior,
+  AdministrationOperationVariants,
+  CliOnly,
+  destructiveOperation,
+  readOperation,
+  readPreview,
+  readPreviewWithArguments,
+  writeOperation,
+} from "./administration-operation";
+import { administrationSources } from "./administration-source";
+import { administrationCalendarDate } from "./calendar-date";
+import {
+  base64UrlSecretSchema,
+  CliAuthenticationCode,
+  CliBuildTarget,
+  CliClientName,
+  CliSession,
+  CliSessionId,
+} from "./cli-sessions";
+import {
+  AdministrationCustomerMarketingConsent,
+  AdministrationCustomerSearchOutcome,
+  AdministrationCustomerSearchQuery,
+} from "./customers";
+import {
+  DhwVersion,
+  MinimumDhwVersion,
+  OutdatedDhwRefusal,
+} from "./dhw-version";
+import {
+  AdministrationCalendarSale,
+  AdministrationDiscountAdjustment,
+  AdministrationDiscountGroup,
+  AdministrationDiscountMutation,
+  AdministrationDiscountMutationResult,
+  AdministrationPromotionClaimState,
+  AdministrationServiceDate,
+  AdministrationStoredDiscountLabels,
+  AdministrationWorkspaceProductTarget,
+} from "./discounts";
+import {
+  type AdministrationAccountId,
+  AdministrationCorrectiveDocumentId,
+  AdministrationDiscountCodeClaimId,
+  AdministrationDiscountCodeId,
+  AdministrationDotyposCustomerId,
+  AdministrationDotyposDiscountGroupId,
+  AdministrationDotyposReservationId,
+  AdministrationDotyposTableId,
+  AdministrationInvoiceId,
+  AdministrationNexiOperationId,
+  AdministrationNexiOrderId,
+  AdministrationPassId,
+  AdministrationPaymentAttemptId,
+  AdministrationStoredDiscountId,
+  AdministrationVoucherClaimId,
+  AdministrationVoucherId,
+  AdministrationWorkspaceReservationId,
+  uuidSchema,
+} from "./identifiers";
+import {
+  AdministrationCreatedInvoice,
+  AdministrationInvoiceArchiveResult,
+  AdministrationInvoiceCancellation,
+  AdministrationInvoiceCancellationInput,
+  AdministrationInvoiceCancellationPlan,
+  AdministrationInvoiceCancellationResult,
+  AdministrationInvoiceCreateInput,
+  AdministrationInvoiceCreationDefaults,
+  AdministrationInvoiceCustomerAddress,
+  AdministrationInvoiceCustomerInput,
+  AdministrationInvoiceDelivery,
+  AdministrationInvoiceLine,
+  AdministrationInvoicePartialCredit,
+  AdministrationInvoicePartialCreditInput,
+  AdministrationInvoicePartialCreditResult,
+  AdministrationInvoicePaymentInput,
+  AdministrationInvoicePaymentResult,
+  AdministrationInvoicePaymentStatus,
+  AdministrationInvoiceRetryResult,
+  AdministrationInvoiceSort,
+  AdministrationInvoiceState,
+  administrationInvoiceFilters,
+} from "./invoices";
+import { AdministrationMoney } from "./money";
+import {
+  AdministrationHeldPassChanges,
+  AdministrationHeldPassWithdrawals,
+  AdministrationPassProduct,
+  AdministrationPassWithdrawalRetryResult,
+} from "./passes";
+import {
+  AdministrationOperationProviderStatus,
+  AdministrationOrderProviderStatus,
+  AdministrationPaymentAttemptState,
+  AdministrationPaymentRefundState,
+} from "./payment-attempts";
+import {
+  AdministrationReservationAuditPage,
+  AdministrationReservationAuditQuery,
+} from "./reservation-audit";
+import {
+  AdministrationBookingReferences,
+  AdministrationBookingStatus,
+  AdministrationDiscountApplication,
+  AdministrationOverviewMetric,
+  AdministrationReservationAccessGrant,
+  AdministrationReservationAccessMutation,
+  AdministrationReservationActivity,
+  AdministrationReservationCancellationInput,
+  AdministrationReservationCancellationResult,
+  AdministrationReservationDotyposCancellation,
+  AdministrationReservationFamily,
+  AdministrationReservationLifecycleStage,
+  AdministrationReservationLifecycleTone,
+  AdministrationReservationListStatusFilter,
+  AdministrationReservationPaymentFacts,
+  AdministrationReservationPurpose,
+  AdministrationReservationReferences,
+  AdministrationReservationRestoration,
+  AdministrationReservationRestorationInput,
+  AdministrationReservationRestorationOwed,
+  AdministrationReservationRestorationResult,
+  AdministrationReservationSort,
+  AdministrationReservationSortDirection,
+  AdministrationReservationStatusGroup,
+  AdministrationReservationWithdrawal,
+  AdministrationTimelineTone,
+  AdministrationUnsettledPayment,
+  AdministrationWithdrawalRetryResult,
+  reservationWithdrawalSummary,
+} from "./reservations";
+import { fieldWithDefault, nullableField } from "./response-fields";
+import {
+  AdministrationStandaloneAccessCodeCleanupTarget,
+  AdministrationStandaloneAccessCodeCreateRequest,
+  AdministrationStandaloneAccessCodeCreationOutcome,
+} from "./standalone-access-codes";
+
+export const WORKSPACE_ADMIN_API_VERSION = "v1" as const;
+
+export const CliAuthenticationVerifier = base64UrlSecretSchema
+  .pipe(Schema.brand("CliAuthenticationVerifier"))
+  .annotate({ identifier: "CliAuthenticationVerifier", credential: true });
+export type CliAuthenticationVerifier = typeof CliAuthenticationVerifier.Type;
+
+export const CliAuthenticationChallenge = base64UrlSecretSchema
+  .pipe(Schema.brand("CliAuthenticationChallenge"))
+  .annotate({ identifier: "CliAuthenticationChallenge" });
+export type CliAuthenticationChallenge = typeof CliAuthenticationChallenge.Type;
+
+export const CliGrantToken = base64UrlSecretSchema
+  .pipe(Schema.brand("CliGrantToken"))
+  .annotate({ identifier: "CliGrantToken", credential: true });
+export type CliGrantToken = typeof CliGrantToken.Type;
+
+export const CliAccessToken = base64UrlSecretSchema
+  .pipe(Schema.brand("CliAccessToken"))
+  .annotate({ identifier: "CliAccessToken", credential: true });
+export type CliAccessToken = typeof CliAccessToken.Type;
+
+export const AdministrationAssistantConnectionId = uuidSchema
+  .pipe(Schema.brand("AdministrationAssistantConnectionId"))
+  .annotate({
+    identifier: "AdministrationAssistantConnectionId",
+    description:
+      "An administrator's connection of one AI assistant (OAuth client).",
+  });
+export type AdministrationAssistantConnectionId =
+  typeof AdministrationAssistantConnectionId.Type;
+
+export const CliMutationRequestId = uuidSchema
+  .pipe(Schema.brand("CliMutationRequestId"))
+  .annotate({ identifier: "CliMutationRequestId", changeKey: true });
+export type CliMutationRequestId = typeof CliMutationRequestId.Type;
+
+export const AdministrationLegacyUsername = Schema.Trim.check(
+  Schema.isNonEmpty(),
+  Schema.isMaxLength(80)
+)
+  .pipe(Schema.brand("AdministrationLegacyUsername"))
+  .annotate({
+    identifier: "AdministrationLegacyUsername",
+    description:
+      "Basic-auth username an administrator used before administrator accounts; only records written before then carry it.",
+  });
+export type AdministrationLegacyUsername =
+  typeof AdministrationLegacyUsername.Type;
+
+export const AdminCliInfo = Schema.Struct({
+  apiVersion: Schema.Literal(WORKSPACE_ADMIN_API_VERSION),
+  service: Schema.Literal("deskohub-workspace"),
+  /**
+   * The oldest `dhw` each restricted operation accepts, keyed by
+   * `<group>.<endpoint>`, for diagnostics. Older servers omit it.
+   */
+  minimumDhwVersions: Schema.Record(Schema.String, DhwVersion).pipe(
+    Schema.withDecodingDefaultTypeKey(Effect.succeed({}))
+  ),
+});
+export type AdminCliInfo = typeof AdminCliInfo.Type;
+
+export const StartCliAuthentication = Schema.Struct({
+  challenge: CliAuthenticationChallenge,
+  clientName: CliClientName,
+  cliVersion: Schema.String.check(Schema.isMinLength(1)).check(
+    Schema.isMaxLength(32)
+  ),
+  buildTarget: CliBuildTarget,
+});
+export type StartCliAuthentication = typeof StartCliAuthentication.Type;
+
+export const StartedCliAuthentication = Schema.Struct({
+  code: CliAuthenticationCode,
+  approvalPath: Schema.String,
+  expiresAt: Schema.String,
+}).pipe(HttpApiSchema.status("Created"));
+export type StartedCliAuthentication = typeof StartedCliAuthentication.Type;
+
+const PendingCliAuthentication = Schema.Struct({
+  authStatus: Schema.Literal("pending"),
+  expiresAt: Schema.String,
+});
+
+const ApprovedCliAuthentication = Schema.Struct({
+  authStatus: Schema.Literal("approved"),
+  grantToken: CliGrantToken,
+  expiresAt: Schema.String,
+});
+
+const GrantedCliAuthentication = Schema.Struct({
+  authStatus: Schema.Literal("granted"),
+});
+
+const ExpiredCliAuthentication = Schema.Struct({
+  authStatus: Schema.Literal("expired"),
+});
+
+const RevokedCliAuthentication = Schema.Struct({
+  authStatus: Schema.Literal("revoked"),
+});
+
+export const CliAuthenticationStatus = Schema.Union([
+  PendingCliAuthentication,
+  ApprovedCliAuthentication,
+  GrantedCliAuthentication,
+  ExpiredCliAuthentication,
+  RevokedCliAuthentication,
+]);
+export type CliAuthenticationStatus = typeof CliAuthenticationStatus.Type;
+
+export const ExchangeCliGrant = Schema.Struct({
+  code: CliAuthenticationCode,
+  grantToken: CliGrantToken,
+  verifier: CliAuthenticationVerifier,
+});
+export type ExchangeCliGrant = typeof ExchangeCliGrant.Type;
+
+export class CurrentCliSession extends Context.Service<
+  CurrentCliSession,
+  CliSession
+>()("@deskohub/workspace-admin-api/CurrentCliSession") {}
+
+export const GrantedCliSession = Schema.Struct({
+  accessToken: CliAccessToken,
+  session: CliSession,
+}).pipe(HttpApiSchema.status("Created"));
+export type GrantedCliSession = typeof GrantedCliSession.Type;
+
+export class CliGrantRejected extends Schema.TaggedError<CliGrantRejected>()(
+  "CliGrantRejected",
+  { message: Schema.String }
+) {
+  static schema = this.pipe(HttpApiSchema.status("Unauthorized"));
+}
+
+export class CliAuthenticationRateLimited extends Schema.TaggedError<CliAuthenticationRateLimited>()(
+  "CliAuthenticationRateLimited",
+  { message: Schema.String }
+) {
+  static schema = this.pipe(HttpApiSchema.status("TooManyRequests"));
+}
+
+export class CliSessionUnauthorized extends Schema.TaggedError<CliSessionUnauthorized>()(
+  "CliSessionUnauthorized",
+  { message: Schema.String }
+) {
+  static schema = this.pipe(HttpApiSchema.status("Unauthorized"));
+}
+
+/**
+ * A stable error code, when the failure has one: the campaign port's, or an
+ * invoice cancellation or archive refusal's. Older servers omit it.
+ */
+const cliErrorCode = Schema.optionalKey(Schema.String);
+
+export class CliServiceUnavailable extends Schema.TaggedError<CliServiceUnavailable>()(
+  "CliServiceUnavailable",
+  { message: Schema.String, code: cliErrorCode }
+) {
+  static schema = this.pipe(HttpApiSchema.status("ServiceUnavailable"));
+}
+
+export class CliResourceNotFound extends Schema.TaggedError<CliResourceNotFound>()(
+  "CliResourceNotFound",
+  { message: Schema.String, code: cliErrorCode }
+) {
+  static schema = this.pipe(HttpApiSchema.status("NotFound"));
+}
+
+/** Request content the server can't accept, such as an unparsable body. */
+export class CliInputInvalid extends Schema.TaggedError<CliInputInvalid>()(
+  "CliInputInvalid",
+  { message: Schema.String, code: cliErrorCode }
+) {
+  static schema = this.pipe(HttpApiSchema.status("BadRequest"));
+}
+
+export class CliMutationRejected extends Schema.TaggedError<CliMutationRejected>()(
+  "CliMutationRejected",
+  { message: Schema.String, code: cliErrorCode }
+) {
+  static schema = this.pipe(HttpApiSchema.status("Conflict"));
+}
+
+export class CliMutationInProgress extends Schema.TaggedError<CliMutationInProgress>()(
+  "CliMutationInProgress",
+  {
+    message: Schema.String,
+    requestId: CliMutationRequestId,
+  }
+) {
+  static schema = this.pipe(HttpApiSchema.status("Conflict"));
+}
+
+export class CliMutationUncertain extends Schema.TaggedError<CliMutationUncertain>()(
+  "CliMutationUncertain",
+  { message: Schema.String }
+) {
+  static schema = this.pipe(HttpApiSchema.status("Conflict"));
+}
+
+export class CliStandaloneAccessCodeCleanupRequired extends Schema.TaggedError<CliStandaloneAccessCodeCleanupRequired>()(
+  "CliStandaloneAccessCodeCleanupRequired",
+  {
+    message: Schema.String,
+    cleanupTarget: AdministrationStandaloneAccessCodeCleanupTarget,
+  }
+) {
+  static schema = this.pipe(HttpApiSchema.status("Conflict"));
+}
+
+export class CliStandaloneAccessCodeReconciled extends Schema.TaggedError<CliStandaloneAccessCodeReconciled>()(
+  "CliStandaloneAccessCodeReconciled",
+  { message: Schema.String }
+) {
+  static schema = this.pipe(HttpApiSchema.status("Conflict"));
+}
+
+export class CliBearerAuthentication extends HttpApiMiddleware.Service<
+  CliBearerAuthentication,
+  { provides: CurrentCliSession }
+>()("@deskohub/workspace-admin-api/CliBearerAuthentication", {
+  error: [CliSessionUnauthorized.schema, CliServiceUnavailable.schema],
+  security: { bearer: HttpApiSecurity.bearer },
+}) {}
+
+/**
+ * Rejects a `dhw` older than the operation's `MinimumDhwVersion` with the
+ * error its `OutdatedDhwRefusal` names. The operation must have declared
+ * that error since its first release, so released binaries decode and print
+ * the rejection.
+ */
+export class CliClientCompatibility extends HttpApiMiddleware.Service<CliClientCompatibility>()(
+  "@deskohub/workspace-admin-api/CliClientCompatibility",
+  { error: [CliInputInvalid.schema, CliServiceUnavailable.schema] }
+) {}
+
+/**
+ * The account an administrator acts as, with its login email at the time, so
+ * provenance stays readable after the account is deleted.
+ */
+export type AdministratorActor = {
+  readonly accountId: AdministrationAccountId;
+  readonly email: string;
+};
+
+/**
+ * How an administrator reached an administration operation: the Admin UI, a
+ * `dhw` session, or an AI assistant the administrator connected, identified
+ * by its OAuth client. Only the latter two reach the administration API.
+ */
+export type AdministrationChannel =
+  | {
+      readonly _tag: "AdminUi";
+    }
+  | {
+      readonly _tag: "CliSession";
+      readonly sessionId: CliSessionId;
+    }
+  | {
+      readonly _tag: "AssistantConnection";
+      readonly connectionId: AdministrationAssistantConnectionId;
+      readonly oauthClientId: string;
+    };
+
+/**
+ * Who calls an administration operation and through which channel. Handlers
+ * take the actor for provenance and the channel for request scoping, and
+ * never from request input.
+ */
+export class CurrentAdministrationCaller extends Context.Service<
+  CurrentAdministrationCaller,
+  {
+    readonly actor: AdministratorActor;
+    readonly channel: AdministrationChannel;
+  }
+>()("@deskohub/workspace-admin-api/CurrentAdministrationCaller") {}
+
+/**
+ * Authenticates an administration operation's bearer and provides its
+ * caller. The bearer and the errors match `CliBearerAuthentication`, so
+ * released `dhw` binaries call and decode it unchanged.
+ */
+export class AdministrationAuthentication extends HttpApiMiddleware.Service<
+  AdministrationAuthentication,
+  { provides: CurrentAdministrationCaller }
+>()("@deskohub/workspace-admin-api/AdministrationAuthentication", {
+  error: [CliSessionUnauthorized.schema, CliServiceUnavailable.schema],
+  security: { bearer: HttpApiSecurity.bearer },
+}) {}
+
+/**
+ * Records each `write` and `destructive` operation with its caller and
+ * outcome. `administrationOperationGroup` runs it inside
+ * `AdministrationAuthentication`, so it sees the caller. It fails with
+ * `CliServiceUnavailable`, which every authenticated endpoint already
+ * declares, when it can't record the call before the operation runs.
+ */
+export class AdministrationActionRecord extends HttpApiMiddleware.Service<
+  AdministrationActionRecord,
+  { requires: CurrentAdministrationCaller }
+>()("@deskohub/workspace-admin-api/AdministrationActionRecord", {
+  error: CliServiceUnavailable.schema,
+}) {}
+
+/**
+ * Requires `minimum` of the calling `dhw` on an endpoint, refusing an older
+ * one after authentication with `refusal`, or `OutdatedDhwRefusal`'s
+ * default. An endpoint that gains a minimum after release refuses with
+ * `CliServiceUnavailable` unless it declared `CliInputInvalid` from the start.
+ */
+export const requiresDhw =
+  (minimum: DhwVersion, refusal?: (typeof OutdatedDhwRefusal)["Service"]) =>
+  <
+    Identifier extends string,
+    Method extends HttpMethod.HttpMethod,
+    Path extends string,
+    Params extends Schema.Top,
+    Query extends Schema.Top,
+    Payload extends Schema.Top,
+    Headers extends Schema.Top,
+    Success extends Schema.Top,
+    Failure extends Schema.Top,
+    Middleware,
+    MiddlewareServices,
+  >(
+    endpoint: HttpApiEndpoint.HttpApiEndpoint<
+      Identifier,
+      Method,
+      Path,
+      Params,
+      Query,
+      Payload,
+      Headers,
+      Success,
+      Failure,
+      Middleware,
+      MiddlewareServices
+    >
+  ) => {
+    const required = endpoint
+      .annotate(MinimumDhwVersion, Option.some(minimum))
+      .middleware(CliClientCompatibility);
+    return refusal === undefined
+      ? required
+      : required.annotate(OutdatedDhwRefusal, refusal);
+  };
+
+const administrationOperationPrefix = "/api/v1/cli";
+
+/**
+ * Throws when an endpoint can't be an administration operation in its group:
+ * it is CLI-only, or the group and the endpoint disagree on who checks the
+ * minimum `dhw`.
+ */
+const assertAdministrationOperationEndpoint = (
+  declared: Pick<HttpApiGroup.Top, "identifier" | "annotations">,
+  endpoint: HttpApiEndpoint.Top,
+  checksFirst: boolean
+) => {
+  const reference = `${declared.identifier}.${endpoint.identifier}`;
+  const middlewares: ReadonlySet<unknown> = endpoint.middlewares;
+  const checksOwn = middlewares.has(CliClientCompatibility);
+  const annotations = Context.merge(declared.annotations, endpoint.annotations);
+  const minimum = Context.get(annotations, MinimumDhwVersion);
+  if (Option.isSome(Context.getOption(annotations, CliOnly))) {
+    throw new Error(
+      `${reference} is CLI-only and can't be an administration operation.`
+    );
+  }
+  if (checksFirst && checksOwn) {
+    throw new Error(
+      `${reference} checks its dhw version after authentication in a group that checks it first.`
+    );
+  }
+  if (!checksFirst && !checksOwn && Option.isSome(minimum)) {
+    throw new Error(
+      `${reference} requires a minimum dhw that nothing checks; declare it with requiresDhw.`
+    );
+  }
+};
+
+/**
+ * Checks each endpoint of `group` can be an administration operation, then
+ * records each change and runs it as the authenticated administrator's.
+ */
+const authenticatedOperationGroup = <
+  Id extends string,
+  Endpoints extends HttpApiEndpoint.Constraint,
+  TopLevel extends boolean,
+>(
+  group: HttpApiGroup.HttpApiGroup<Id, Endpoints, TopLevel>,
+  checksFirst: boolean
+) => {
+  const declared: unknown = group;
+  if (!HttpApiGroup.isHttpApiGroup(declared)) {
+    throw new Error(`${group.identifier} isn't an HttpApiGroup.`);
+  }
+  for (const endpoint of Object.values(declared.endpoints)) {
+    assertAdministrationOperationEndpoint(group, endpoint, checksFirst);
+  }
+  // Each middleware added later runs outside the earlier ones.
+  return group
+    .middleware(AdministrationActionRecord)
+    .middleware(AdministrationAuthentication);
+};
+
+/**
+ * `group` served as administration operations under `/api/v1/cli`: each runs
+ * as the authenticated administrator's, and each change is recorded. Add
+ * every endpoint before declaring the group, since later ones get neither.
+ * Throws on a CLI-only endpoint, which the CLI authenticates itself, on an
+ * endpoint whose minimum `dhw` nothing checks, and on one that checks its
+ * own in a group that checks every endpoint's first.
+ */
+export const administrationOperationGroup = <
+  Id extends string,
+  Endpoints extends HttpApiEndpoint.Constraint,
+  TopLevel extends boolean,
+>(
+  group: HttpApiGroup.HttpApiGroup<Id, Endpoints, TopLevel>
+) =>
+  authenticatedOperationGroup(group, false).prefix(
+    administrationOperationPrefix
+  );
+
+/**
+ * `administrationOperationGroup` refusing a `dhw` older than an endpoint's
+ * `MinimumDhwVersion` on every endpoint before reading its session, in
+ * place of `requiresDhw`.
+ */
+export const administrationOperationGroupCheckingDhwFirst = <
+  Id extends string,
+  Endpoints extends HttpApiEndpoint.Constraint,
+  TopLevel extends boolean,
+>(
+  group: HttpApiGroup.HttpApiGroup<Id, Endpoints, TopLevel>
+) =>
+  authenticatedOperationGroup(group, true)
+    .middleware(CliClientCompatibility)
+    .prefix(administrationOperationPrefix);
+
+/** A count the overview reports, or `unavailable` when it couldn't. */
+export const AdministrationOverviewCount = Schema.Struct({
+  unavailable: Schema.Boolean,
+  value: Schema.Number,
+});
+export type AdministrationOverviewCount =
+  typeof AdministrationOverviewCount.Type;
+
+export const AdministrationInvoiceCreateFileInput = Schema.Struct({
+  invoiceId: AdministrationInvoiceCreateInput.fields.invoiceId,
+  customer: AdministrationInvoiceCustomerInput,
+  locale: AdministrationInvoiceCreateInput.fields.locale,
+  serviceDate: administrationCalendarDate,
+  payment: AdministrationInvoiceCreateInput.fields.payment,
+  currency: AdministrationInvoiceCreateInput.fields.currency,
+  variableSymbol: AdministrationInvoiceCreateInput.fields.variableSymbol,
+  lines: AdministrationInvoiceCreateInput.fields.lines,
+});
+export type AdministrationInvoiceCreateFileInput =
+  typeof AdministrationInvoiceCreateFileInput.Type;
+
+export const AdministrationInvoiceQuery = Schema.Struct({
+  /** Also list archived (hidden) invoices; the list leaves them out by default. */
+  includeArchived: Schema.optional(Schema.Boolean),
+  ...administrationInvoiceFilters,
+  sort: Schema.optional(AdministrationInvoiceSort),
+  direction: Schema.optional(AdministrationReservationSortDirection),
+  page: Schema.optional(
+    Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1))
+  ),
+});
+export type AdministrationInvoiceQuery = typeof AdministrationInvoiceQuery.Type;
+
+export const AdministrationInvoiceListItem = Schema.Struct({
+  id: AdministrationInvoiceId,
+  invoiceNumber: Schema.String,
+  issuedAt: Schema.String,
+  customerId: Schema.NullOr(AdministrationDotyposCustomerId).pipe(
+    Schema.withDecodingDefaultTypeKey(Effect.succeed(null))
+  ),
+  customerName: Schema.String,
+  reservationId: Schema.NullOr(AdministrationWorkspaceReservationId).pipe(
+    Schema.withDecodingDefaultTypeKey(Effect.succeed(null))
+  ),
+  total: Schema.String,
+  currency: Schema.String,
+  paymentStatus: AdministrationInvoicePaymentStatus,
+  source: Schema.Literals([
+    "reservation-request",
+    "post-order-link",
+    ...administrationSources,
+    "legacy",
+  ]),
+  /**
+   * Released `dhw` versions decode `source` as a closed list, so a pass
+   * purchase reads `legacy` there. Null from servers that predate it.
+   */
+  passProduct: nullableField(AdministrationPassProduct).annotate({
+    description:
+      "The pass the invoice was issued for. When set, the invoice's source is that pass purchase, even though source reads legacy.",
+  }),
+  actor: Schema.NullOr(Schema.String),
+  delivery: AdministrationInvoiceDelivery,
+  needsAttention: Schema.Boolean,
+  /** Null while the invoice is live, and from servers that predate cancellation. */
+  cancellation: nullableField(AdministrationInvoiceCancellation),
+  /** Partial credit notes issued against this invoice, oldest first. */
+  partialCredits: Schema.optionalKey(
+    Schema.Array(AdministrationInvoicePartialCredit)
+  ),
+  /** Sum of partial credit notes issued against this invoice. */
+  creditedAmount: Schema.optionalKey(Schema.String),
+  /** Uncredited balance remaining on this invoice (`"0.00"` once cancelled). */
+  remainingAmount: Schema.optionalKey(Schema.String),
+  /** When the cancelled invoice was hidden from the Admin UI list. */
+  archivedAt: nullableField(Schema.String),
+  /** The cancelled invoice of the same reservation that this one replaces. */
+  replacesInvoiceId: nullableField(AdministrationInvoiceId),
+  /** The invoice that replaced this cancelled one. */
+  replacedByInvoiceId: nullableField(AdministrationInvoiceId),
+});
+export type AdministrationInvoiceListItem =
+  typeof AdministrationInvoiceListItem.Type;
+
+export const AdministrationInvoicePage = Schema.Struct({
+  items: Schema.Array(AdministrationInvoiceListItem),
+  total: Schema.Number,
+  page: Schema.Number,
+  pageSize: Schema.Number,
+  pageCount: Schema.Number,
+  /**
+   * The server narrowed the list by every filter given. False from servers
+   * that predate filters, which answer with every invoice.
+   */
+  filtersApplied: fieldWithDefault(Schema.Boolean, false),
+});
+export type AdministrationInvoicePage = typeof AdministrationInvoicePage.Type;
+
+const AdministrationInvoiceBuyer = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("person"),
+    legalName: Schema.String,
+    address: AdministrationInvoiceCustomerAddress,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("business"),
+    legalName: Schema.String,
+    companyId: Schema.String,
+    vatId: Schema.optional(Schema.String),
+    address: AdministrationInvoiceCustomerAddress,
+  }),
+]);
+
+export const AdministrationInvoiceDetail = Schema.Struct({
+  ...AdministrationInvoiceListItem.fields,
+  locale: Schema.Literals(supportedLocales),
+  serviceDate: Schema.NullOr(administrationCalendarDate),
+  dueDate: Schema.NullOr(administrationCalendarDate),
+  paidOn: Schema.NullOr(administrationCalendarDate),
+  variableSymbol: Schema.NullOr(Schema.String),
+  lines: Schema.Array(AdministrationInvoiceLine),
+  buyer: AdministrationInvoiceBuyer,
+  pdfUrl: Schema.String,
+  /** Null once the invoice is cancelled, and from servers that predate cancellation. */
+  cancellationPlan: nullableField(AdministrationInvoiceCancellationPlan),
+});
+export type AdministrationInvoiceDetail =
+  typeof AdministrationInvoiceDetail.Type;
+
+export const AdministrationInvoiceCreateResult =
+  AdministrationCreatedInvoice.pipe(HttpApiSchema.status("Created"));
+export type AdministrationInvoiceCreateResult =
+  typeof AdministrationInvoiceCreateResult.Type;
+
+export const AdministrationInvoicePdf = Schema.Uint8Array.pipe(
+  HttpApiSchema.asUint8Array({ contentType: "application/pdf" })
+);
+
+export const AdministrationReservationQuery = Schema.Struct({
+  customerId: Schema.optional(AdministrationDotyposCustomerId),
+  date: Schema.optional(administrationCalendarDate),
+  direction: Schema.optional(AdministrationReservationSortDirection),
+  page: Schema.optional(
+    Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1))
+  ),
+  sort: Schema.optional(AdministrationReservationSort),
+  status: Schema.optional(AdministrationReservationListStatusFilter),
+  type: Schema.optional(AdministrationReservationFamily),
+});
+export type AdministrationReservationQuery =
+  typeof AdministrationReservationQuery.Type;
+
+export const AdministrationReservationLookupQuery = Schema.Struct({
+  identifier: Schema.Trim.check(Schema.isNonEmpty(), Schema.isMaxLength(200)),
+});
+export type AdministrationReservationLookupQuery =
+  typeof AdministrationReservationLookupQuery.Type;
+
+export const AdministrationReservationLookupResult = Schema.Struct({
+  reservationId: Schema.NullOr(AdministrationWorkspaceReservationId),
+});
+export type AdministrationReservationLookupResult =
+  typeof AdministrationReservationLookupResult.Type;
+
+export const AdministrationCustomer = Schema.Struct({
+  id: AdministrationDotyposCustomerId,
+  displayName: Schema.String,
+  email: Schema.NullOr(Schema.String),
+  phone: Schema.NullOr(Schema.String),
+});
+export type AdministrationCustomer = typeof AdministrationCustomer.Type;
+
+/** A customer count with up to three of the customers it counts. */
+export const AdministrationOverviewCustomerMetric = Schema.Struct({
+  customers: Schema.Array(
+    Schema.Struct({
+      customerId: AdministrationDotyposCustomerId,
+      customer: Schema.NullOr(AdministrationCustomer),
+    })
+  ),
+  unavailable: Schema.Boolean,
+  value: Schema.Number,
+});
+export type AdministrationOverviewCustomerMetric =
+  typeof AdministrationOverviewCustomerMetric.Type;
+
+/** An older server omits the newer counts; they decode as unavailable. */
+const unreportedOverviewCount = { unavailable: true, value: 0 };
+
+export const AdministrationOverview = Schema.Struct({
+  today: AdministrationOverviewMetric,
+  upcoming: AdministrationOverviewMetric,
+  lastSevenDays: AdministrationOverviewMetric,
+  /** Distinct customers with a completed reservation in the last 7 days. */
+  uniqueCustomers: fieldWithDefault(AdministrationOverviewCustomerMetric, {
+    ...unreportedOverviewCount,
+    customers: [],
+  }),
+  /** Those of `uniqueCustomers` whose first reservation is that recent. */
+  newCustomers: fieldWithDefault(AdministrationOverviewCustomerMetric, {
+    ...unreportedOverviewCount,
+    customers: [],
+  }),
+  /** Reservations the `needs_attention` filter finds, refunds included. */
+  attention: fieldWithDefault(
+    AdministrationOverviewCount,
+    unreportedOverviewCount
+  ),
+  /** Reservations the `needs_refund` filter finds. */
+  refundAttention: fieldWithDefault(
+    AdministrationOverviewCount,
+    unreportedOverviewCount
+  ),
+  /** Customers' pass withdrawals that didn't finish in time and need staff. */
+  passWithdrawalAttention: fieldWithDefault(
+    AdministrationOverviewCount,
+    unreportedOverviewCount
+  ),
+  /** Administrators' pass changes that didn't finish in time. */
+  passChangeAttention: fieldWithDefault(
+    AdministrationOverviewCount,
+    unreportedOverviewCount
+  ),
+  /**
+   * Ended passes whose Dotypos bookings should have been cancelled by now, as
+   * Workspace has them. `listHeldPassChanges` checks each against Dotypos, so
+   * it can show fewer.
+   */
+  passBookingAttention: fieldWithDefault(
+    AdministrationOverviewCount,
+    unreportedOverviewCount
+  ),
+});
+export type AdministrationOverview = typeof AdministrationOverview.Type;
+
+export const AdministrationPaymentAttempt = Schema.Struct({
+  id: AdministrationPaymentAttemptId,
+  state: AdministrationPaymentAttemptState,
+  refundState: AdministrationPaymentRefundState,
+  providerOrderId: Schema.NullOr(AdministrationNexiOrderId),
+  providerLabel: Schema.String,
+  stateLabel: Schema.String,
+  amount: AdministrationMoney,
+  /** Total Nexi reports as refunded; set only when `refundState` is `refunded`. */
+  refundedAmount: Schema.NullOr(AdministrationMoney).pipe(
+    Schema.withDecodingDefaultTypeKey(Effect.succeed(null))
+  ),
+  refundedAt: Schema.NullOr(Schema.String).pipe(
+    Schema.withDecodingDefaultTypeKey(Effect.succeed(null))
+  ),
+  createdAt: Schema.String,
+  providerOrderCreatedAt: Schema.NullOr(Schema.String),
+  updatedAt: Schema.String,
+});
+export type AdministrationPaymentAttempt =
+  typeof AdministrationPaymentAttempt.Type;
+
+export const AdministrationReservationSummary = Schema.Struct({
+  id: AdministrationWorkspaceReservationId,
+  customerId: AdministrationDotyposCustomerId,
+  customer: Schema.NullOr(AdministrationCustomer),
+  liveDetailsAvailable: Schema.Boolean,
+  startsAt: Schema.NullOr(Schema.String),
+  endsAt: Schema.NullOr(Schema.String),
+  /** When a meeting room booked with early setup is held from, before `startsAt`. */
+  setupStartsAt: Schema.NullOr(Schema.String).pipe(
+    Schema.withDecodingDefaultTypeKey(Effect.succeed(null))
+  ),
+  date: Schema.NullOr(Schema.String),
+  type: AdministrationReservationFamily,
+  typeLabel: Schema.String,
+  purpose: Schema.NullOr(AdministrationReservationPurpose).pipe(
+    Schema.withDecodingDefaultTypeKey(Effect.succeed(null))
+  ),
+  status: Schema.Struct({
+    group: AdministrationReservationStatusGroup,
+    label: Schema.String,
+  }),
+  withdrawal: Schema.optionalKey(reservationWithdrawalSummary),
+  statusNote: Schema.NullOr(Schema.String),
+  createdAt: Schema.String,
+  latestPayment: Schema.NullOr(AdministrationPaymentAttempt),
+  updatedAt: Schema.String,
+});
+export type AdministrationReservationSummary =
+  typeof AdministrationReservationSummary.Type;
+
+export const AdministrationReservationPage = Schema.Struct({
+  items: Schema.Array(AdministrationReservationSummary),
+  page: Schema.Number,
+  pageCount: Schema.Number,
+  total: Schema.Number,
+  dateFilterUnavailable: Schema.Boolean,
+  dateSortUnavailable: Schema.Boolean,
+});
+export type AdministrationReservationPage =
+  typeof AdministrationReservationPage.Type;
+
+export const AdministrationBookingSummary = Schema.Struct({
+  id: AdministrationDotyposReservationId,
+  customerId: Schema.NullOr(AdministrationDotyposCustomerId),
+  customer: Schema.NullOr(AdministrationCustomer),
+  startsAt: Schema.String,
+  endsAt: Schema.String,
+  seats: Schema.String,
+  status: AdministrationBookingStatus,
+  statusLabel: Schema.String,
+  tableId: Schema.NullOr(AdministrationDotyposTableId),
+  tableName: Schema.NullOr(Schema.String),
+  tableLocation: Schema.NullOr(Schema.String),
+  linkedReservation: Schema.NullOr(
+    Schema.Struct({
+      id: AdministrationWorkspaceReservationId,
+      label: Schema.String,
+    })
+  ),
+  createdAt: Schema.NullOr(Schema.String),
+  updatedAt: Schema.NullOr(Schema.String),
+});
+export type AdministrationBookingSummary =
+  typeof AdministrationBookingSummary.Type;
+
+export const AdministrationBookingPage = Schema.Struct({
+  items: Schema.Array(AdministrationBookingSummary),
+  page: Schema.Number,
+  pageCount: Schema.Number,
+  total: Schema.Number,
+});
+export type AdministrationBookingPage = typeof AdministrationBookingPage.Type;
+
+export const AdministrationBookingQuery = Schema.Struct({
+  date: Schema.optional(administrationCalendarDate),
+  page: Schema.optional(
+    Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1))
+  ),
+});
+export type AdministrationBookingQuery = typeof AdministrationBookingQuery.Type;
+
+export const AdministrationBookingDetail = Schema.Struct({
+  booking: AdministrationBookingSummary,
+  references: AdministrationBookingReferences,
+});
+export type AdministrationBookingDetail =
+  typeof AdministrationBookingDetail.Type;
+
+export const AdministrationNexiOperation = Schema.Struct({
+  orderId: Schema.optional(AdministrationNexiOrderId),
+  operationId: Schema.optional(AdministrationNexiOperationId),
+  channel: Schema.optional(Schema.String),
+  operationType: Schema.optional(Schema.String),
+  operationResult: Schema.optional(Schema.String),
+  operationTime: Schema.optional(Schema.String),
+  amount: Schema.optional(Schema.String),
+  currency: Schema.optional(Schema.String),
+  cancelledOperationId: Schema.optional(AdministrationNexiOperationId),
+});
+export type AdministrationNexiOperation =
+  typeof AdministrationNexiOperation.Type;
+
+export const AdministrationNexiOrder = Schema.Struct({
+  orderId: AdministrationNexiOrderId,
+  amount: Schema.optional(Schema.String),
+  currency: Schema.optional(Schema.String),
+  authorizedAmount: Schema.optional(Schema.String),
+  capturedAmount: Schema.optional(Schema.String),
+  lastOperationTime: Schema.optional(Schema.String),
+  lastOperationType: Schema.optional(Schema.String),
+  operations: Schema.Array(AdministrationNexiOperation),
+});
+export type AdministrationNexiOrder = typeof AdministrationNexiOrder.Type;
+
+export const AdministrationOrderLink = Schema.Struct({
+  paymentAttemptId: AdministrationPaymentAttemptId,
+  reservationId: AdministrationWorkspaceReservationId,
+  state: AdministrationPaymentAttemptState,
+  stateLabel: Schema.String,
+  amount: AdministrationMoney,
+  attemptCreatedAt: Schema.String,
+  providerOrderCreatedAt: Schema.NullOr(Schema.String),
+  providerOrderCreatedAtEstimated: Schema.Boolean,
+});
+export type AdministrationOrderLink = typeof AdministrationOrderLink.Type;
+
+/**
+ * The payment attempt of a pass's order. It has its own field because released
+ * `dhw` versions require a reservation in `link`.
+ */
+export const AdministrationPassOrderLink = Schema.Struct({
+  ...Struct.omit(AdministrationOrderLink.fields, [
+    "reservationId",
+    "stateLabel",
+  ]),
+  passId: AdministrationPassId,
+  /** The status the administration website shows, refunds included. */
+  statusLabel: Schema.String,
+  refundState: AdministrationPaymentRefundState,
+  /** What the payment owes back once a refund is required; null without one. */
+  refundTarget: Schema.NullOr(AdministrationMoney),
+  /** Total Nexi reports as refunded; set only when `refundState` is `refunded`. */
+  refundedAmount: Schema.NullOr(AdministrationMoney),
+  refundedAt: Schema.NullOr(Schema.String),
+});
+export type AdministrationPassOrderLink =
+  typeof AdministrationPassOrderLink.Type;
+
+export const AdministrationOrder = Schema.Struct({
+  orderId: AdministrationNexiOrderId,
+  provider: Schema.NullOr(AdministrationNexiOrder),
+  providerAvailable: Schema.Boolean,
+  providerStatus: AdministrationOrderProviderStatus,
+  link: Schema.NullOr(AdministrationOrderLink),
+  passLink: nullableField(AdministrationPassOrderLink),
+});
+export type AdministrationOrder = typeof AdministrationOrder.Type;
+
+export const AdministrationOrderList = Schema.Struct({
+  items: Schema.Array(AdministrationOrder),
+  providerAvailable: Schema.Boolean,
+  truncated: Schema.Boolean,
+});
+export type AdministrationOrderList = typeof AdministrationOrderList.Type;
+
+const administrationDateRangeQuery = {
+  from: Schema.optional(administrationCalendarDate),
+  to: Schema.optional(administrationCalendarDate),
+};
+
+export const AdministrationOrderQuery = Schema.Struct(
+  administrationDateRangeQuery
+);
+export type AdministrationOrderQuery = typeof AdministrationOrderQuery.Type;
+
+export const AdministrationOperation = Schema.Struct({
+  ...AdministrationNexiOperation.fields,
+  linkedReservationId: Schema.NullOr(AdministrationWorkspaceReservationId),
+  linkedPassId: nullableField(AdministrationPassId),
+});
+export type AdministrationOperation = typeof AdministrationOperation.Type;
+
+export const AdministrationOperationList = Schema.Struct({
+  items: Schema.Array(AdministrationOperation),
+  providerAvailable: Schema.Boolean,
+  truncated: Schema.Boolean,
+});
+export type AdministrationOperationList =
+  typeof AdministrationOperationList.Type;
+
+export const AdministrationOperationQuery = Schema.Struct({
+  ...administrationDateRangeQuery,
+  channel: Schema.optional(Schema.String.check(Schema.isNonEmpty())),
+  operationType: Schema.optional(Schema.String.check(Schema.isNonEmpty())),
+});
+export type AdministrationOperationQuery =
+  typeof AdministrationOperationQuery.Type;
+
+export const AdministrationOperationDetail = Schema.Struct({
+  operationId: AdministrationNexiOperationId,
+  operation: Schema.NullOr(AdministrationNexiOperation),
+  providerAvailable: Schema.Boolean,
+  providerStatus: AdministrationOperationProviderStatus,
+  linkedReservationId: Schema.NullOr(AdministrationWorkspaceReservationId),
+  linkedPassId: nullableField(AdministrationPassId),
+});
+export type AdministrationOperationDetail =
+  typeof AdministrationOperationDetail.Type;
+
+export const AdministrationReservationLifecycle = Schema.Struct({
+  currentStage: AdministrationReservationLifecycleStage,
+  label: Schema.String,
+  reachedStages: Schema.Array(AdministrationReservationLifecycleStage),
+  tone: AdministrationReservationLifecycleTone,
+});
+export type AdministrationReservationLifecycle =
+  typeof AdministrationReservationLifecycle.Type;
+
+export const AdministrationTimelineItem = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  description: Schema.String,
+  occurredAt: Schema.String,
+  tone: AdministrationTimelineTone,
+  href: Schema.optional(Schema.String),
+});
+export type AdministrationTimelineItem = typeof AdministrationTimelineItem.Type;
+
+/** Each reservation-access mutation as an administration operation. */
+export const reservationAccessMutationOperations = {
+  field: "mutation",
+  discriminator: "kind",
+  operations: {
+    "retry-failed": destructiveOperation({
+      idempotent: true,
+      preview: readPreview("administration.getReservation"),
+    }),
+    reissue: destructiveOperation({
+      idempotent: true,
+      preview: readPreview("administration.getReservation"),
+    }),
+    "confirm-provider-credential-removed": destructiveOperation({
+      idempotent: true,
+      preview: readPreview("administration.getReservation"),
+    }),
+  } satisfies Record<
+    AdministrationReservationAccessMutation["kind"],
+    AdministrationOperationBehavior["Service"]
+  >,
+};
+
+/**
+ * The customer account that made a reservation for someone else: its own
+ * customer's name and its login email, only that it was deleted, or that it
+ * could not be read.
+ */
+export const AdministrationReservationAuthor = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("account"),
+    customerId: Schema.NullOr(AdministrationDotyposCustomerId),
+    displayName: Schema.String,
+    email: Schema.String,
+  }),
+  Schema.Struct({ kind: Schema.Literal("deleted") }),
+  Schema.Struct({ kind: Schema.Literal("unavailable") }),
+]);
+export type AdministrationReservationAuthor =
+  typeof AdministrationReservationAuthor.Type;
+
+export const AdministrationReservationDetail = Schema.Struct({
+  /**
+   * Null when the reservation is authorless or its customer booked it, and
+   * from servers that predate reservation authors.
+   */
+  author: Schema.NullOr(AdministrationReservationAuthor).pipe(
+    Schema.withDecodingDefaultTypeKey(Effect.succeed(null))
+  ),
+  reservation: AdministrationReservationSummary,
+  booking: Schema.NullOr(AdministrationBookingSummary),
+  lifecycle: AdministrationReservationLifecycle,
+  timeline: Schema.Array(AdministrationTimelineItem),
+  paymentAttempts: Schema.Array(AdministrationPaymentAttempt),
+  orders: Schema.Array(AdministrationOrder),
+  discounts: Schema.Array(AdministrationDiscountApplication),
+  accessGrant: Schema.NullOr(AdministrationReservationAccessGrant),
+  otherCustomerReservations: Schema.Array(AdministrationReservationSummary),
+  sameDateReservations: Schema.Array(AdministrationReservationSummary),
+  references: AdministrationReservationReferences,
+  canCancel: Schema.Boolean,
+  /**
+   * The booking is cancelled in Dotypos and Workspace still holds it, so
+   * cancelling the reservation finishes that cancellation without writing to
+   * Dotypos. Null otherwise, and from servers that predate finishing one.
+   */
+  dotyposCancellation: nullableField(
+    AdministrationReservationDotyposCancellation
+  ),
+  withdrawal: Schema.NullOr(AdministrationReservationWithdrawal).pipe(
+    Schema.withDecodingDefaultTypeKey(Effect.succeed(null))
+  ),
+  /**
+   * The reservation's latest invoice; null without one, and from servers
+   * that predate invoice cancellation.
+   */
+  invoice: nullableField(
+    Schema.Struct({
+      id: AdministrationInvoiceId,
+      invoiceNumber: Schema.String,
+      /** `live` is cancelled with the reservation. */
+      state: AdministrationInvoiceState,
+      /** Hidden from the Admin UI; it stays readable through the API. */
+      archived: Schema.Boolean,
+      /** `owed`: cancelling emails the customer a cancellation notice. */
+      customerNotice:
+        AdministrationInvoiceCancellationPlan.fields.customerNotice,
+    })
+  ),
+  /** False from servers that predate restoring reservations. */
+  canRestore: Schema.Boolean.pipe(
+    Schema.withDecodingDefaultTypeKey(Effect.succeed(false))
+  ),
+  /** Null when `canRestore` is false. */
+  restoration: Schema.NullOr(AdministrationReservationRestoration).pipe(
+    Schema.withDecodingDefaultTypeKey(Effect.succeed(null))
+  ),
+  /** Null when nothing is owed, and from servers that predate it. */
+  restorationOwed: nullableField(AdministrationReservationRestorationOwed),
+  /** Null from servers that predate it. */
+  paymentFacts: nullableField(AdministrationReservationPaymentFacts),
+  /** Empty from servers that predate it. */
+  unsettledPayments: fieldWithDefault(
+    Schema.Array(AdministrationUnsettledPayment),
+    []
+  ),
+});
+export type AdministrationReservationDetail =
+  typeof AdministrationReservationDetail.Type;
+
+export const AdministrationCustomerSummary = Schema.Struct({
+  customer: Schema.NullOr(AdministrationCustomer),
+  customerId: AdministrationDotyposCustomerId,
+  reservationCount: Schema.Number,
+  lastActivityAt: Schema.String,
+});
+export type AdministrationCustomerSummary =
+  typeof AdministrationCustomerSummary.Type;
+
+export const AdministrationCustomerPage = Schema.Struct({
+  items: Schema.Array(AdministrationCustomerSummary),
+  page: Schema.Number,
+  pageCount: Schema.Number,
+  total: Schema.Number,
+});
+export type AdministrationCustomerPage = typeof AdministrationCustomerPage.Type;
+
+export const AdministrationCustomerQuery = Schema.Struct({
+  page: Schema.optional(
+    Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1))
+  ),
+});
+export type AdministrationCustomerQuery =
+  typeof AdministrationCustomerQuery.Type;
+
+export const AdministrationExternalCustomer = Schema.Struct({
+  id: AdministrationDotyposCustomerId,
+  displayName: Schema.String,
+  email: Schema.NullOr(Schema.String),
+  phone: Schema.NullOr(Schema.String),
+  discountGroupId: Schema.NullOr(AdministrationDotyposDiscountGroupId),
+});
+export type AdministrationExternalCustomer =
+  typeof AdministrationExternalCustomer.Type;
+
+export const AdministrationCustomerSearchResult = Schema.Struct({
+  kind: AdministrationCustomerSearchOutcome,
+  customers: Schema.Array(AdministrationExternalCustomer),
+});
+export type AdministrationCustomerSearchResult =
+  typeof AdministrationCustomerSearchResult.Type;
+
+export const AdministrationCustomerTransaction = Schema.Struct({
+  attempt: AdministrationPaymentAttempt,
+  reservation: Schema.Struct({
+    id: AdministrationWorkspaceReservationId,
+    typeLabel: Schema.String,
+  }),
+});
+export type AdministrationCustomerTransaction =
+  typeof AdministrationCustomerTransaction.Type;
+
+export const AdministrationCustomerActivity = Schema.Struct({
+  reservations: Schema.Array(AdministrationReservationSummary),
+  reservationHistoryTruncated: Schema.Boolean,
+  transactions: Schema.Array(AdministrationCustomerTransaction),
+  transactionHistoryTruncated: Schema.Boolean,
+  stats: Schema.Struct({
+    reservationCount: Schema.Number,
+    favoriteProduct: Schema.NullOr(Schema.String),
+    revenue: Schema.Array(AdministrationMoney),
+    discountSavings: Schema.Array(AdministrationMoney),
+  }),
+  marketingConsent: Schema.NullOr(AdministrationCustomerMarketingConsent),
+});
+export type AdministrationCustomerActivity =
+  typeof AdministrationCustomerActivity.Type;
+
+/** A customer's completed reservations per day over the last 365 days. */
+export const AdministrationCustomerReservationActivity = Schema.Struct({
+  from: administrationCalendarDate,
+  to: administrationCalendarDate,
+  /** Null when Dotypos couldn't be reached. */
+  dates: Schema.NullOr(
+    Schema.Array(
+      Schema.Struct({
+        date: administrationCalendarDate,
+        count: Schema.Number,
+        /**
+         * The product of that day's reservations, such as `meeting-room` or
+         * `cowork-open-space`. Open-ended, so a new product decodes.
+         */
+        category: Schema.String,
+      })
+    )
+  ),
+});
+export type AdministrationCustomerReservationActivity =
+  typeof AdministrationCustomerReservationActivity.Type;
+
+/** The Dotypos discount groups that exist, by name where they have one. */
+export const AdministrationDiscountGroupList = Schema.Struct({
+  discountGroups: Schema.Array(
+    Schema.Struct({
+      id: AdministrationDotyposDiscountGroupId,
+      name: Schema.NullOr(Schema.String),
+    })
+  ),
+});
+export type AdministrationDiscountGroupList =
+  typeof AdministrationDiscountGroupList.Type;
+
+const administrationPromotionFields = {
+  code: Schema.String,
+  enabled: Schema.Boolean,
+  validFrom: Schema.NullOr(Schema.String),
+  validUntil: Schema.NullOr(Schema.String),
+  audienceSize: Schema.Number,
+  reservedUses: Schema.Number,
+  redeemedUses: Schema.Number,
+  releasedUses: Schema.Number,
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+};
+
+export const AdministrationDiscountCode = Schema.Struct({
+  id: AdministrationDiscountCodeId,
+  discountId: AdministrationStoredDiscountId,
+  ...administrationPromotionFields,
+  maxUses: Schema.NullOr(Schema.Number),
+  maxUsesPerCustomer: Schema.NullOr(Schema.Number),
+  remainingUses: Schema.NullOr(Schema.Number),
+  serviceDateFrom: Schema.NullOr(AdministrationServiceDate).pipe(
+    Schema.withDecodingDefaultTypeKey(Effect.succeed(null))
+  ),
+  serviceDateUntil: Schema.NullOr(AdministrationServiceDate).pipe(
+    Schema.withDecodingDefaultTypeKey(Effect.succeed(null))
+  ),
+});
+export type AdministrationDiscountCode = typeof AdministrationDiscountCode.Type;
+
+export const AdministrationCustomerCode = Schema.Struct({
+  ...AdministrationDiscountCode.fields,
+  discountLabel: Schema.String,
+  eligible: Schema.Boolean,
+});
+export type AdministrationCustomerCode = typeof AdministrationCustomerCode.Type;
+
+export const AdministrationVoucher = Schema.Struct({
+  id: AdministrationVoucherId,
+  ...administrationPromotionFields,
+  issuedCredit: AdministrationMoney,
+  remainingCredit: AdministrationMoney,
+}).check(
+  Schema.makeFilter(
+    ({ issuedCredit, remainingCredit }) =>
+      remainingCredit.value >= 0 &&
+      remainingCredit.value <= issuedCredit.value &&
+      remainingCredit.exponent === issuedCredit.exponent &&
+      remainingCredit.currency === issuedCredit.currency
+  )
+);
+export type AdministrationVoucher = typeof AdministrationVoucher.Type;
+
+export const AdministrationCustomerVoucher = Schema.Struct({
+  ...AdministrationVoucher.fields,
+  eligible: Schema.Boolean,
+});
+export type AdministrationCustomerVoucher =
+  typeof AdministrationCustomerVoucher.Type;
+
+const administrationPromotionClaimFields = {
+  dotyposCustomerId: AdministrationDotyposCustomerId,
+  state: AdministrationPromotionClaimState,
+  paymentAttemptId: AdministrationPaymentAttemptId,
+  workspaceReservationId: AdministrationWorkspaceReservationId,
+  appliedAmount: Schema.NullOr(AdministrationMoney).pipe(
+    Schema.withDecodingDefaultTypeKey(Effect.succeed(null))
+  ),
+  reservationExpiresAt: Schema.String,
+  reservedAt: Schema.String,
+  redeemedAt: Schema.NullOr(Schema.String),
+  releasedAt: Schema.NullOr(Schema.String),
+  releaseReason: Schema.NullOr(Schema.String),
+};
+
+export const AdministrationDiscountCodeClaim = Schema.Struct({
+  id: AdministrationDiscountCodeClaimId,
+  codeId: AdministrationDiscountCodeId,
+  ...administrationPromotionClaimFields,
+});
+export type AdministrationDiscountCodeClaim =
+  typeof AdministrationDiscountCodeClaim.Type;
+
+export const AdministrationVoucherClaim = Schema.Struct({
+  id: AdministrationVoucherClaimId,
+  voucherId: AdministrationVoucherId,
+  ...administrationPromotionClaimFields,
+});
+export type AdministrationVoucherClaim = typeof AdministrationVoucherClaim.Type;
+
+export const AdministrationCustomerProfile = Schema.Struct({
+  customer: AdministrationExternalCustomer,
+  discountGroups: Schema.Array(AdministrationDiscountGroup),
+  codes: Schema.Array(AdministrationCustomerCode),
+  claims: Schema.Array(AdministrationDiscountCodeClaim),
+  vouchers: Schema.Array(AdministrationCustomerVoucher).pipe(
+    Schema.withDecodingDefaultTypeKey(Effect.succeed([]))
+  ),
+  voucherClaims: Schema.Array(AdministrationVoucherClaim).pipe(
+    Schema.withDecodingDefaultTypeKey(Effect.succeed([]))
+  ),
+});
+export type AdministrationCustomerProfile =
+  typeof AdministrationCustomerProfile.Type;
+
+export const AdministrationCustomerDetail = Schema.Struct({
+  profile: Schema.NullOr(AdministrationCustomerProfile),
+  activity: AdministrationCustomerActivity,
+});
+export type AdministrationCustomerDetail =
+  typeof AdministrationCustomerDetail.Type;
+
+export const AdministrationCustomerReservationsQuery = Schema.Struct({
+  page: Schema.optional(
+    Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1))
+  ),
+});
+export type AdministrationCustomerReservationsQuery =
+  typeof AdministrationCustomerReservationsQuery.Type;
+
+export const AdministrationCustomerReservationPage = Schema.Struct({
+  items: Schema.Array(AdministrationReservationSummary),
+  page: Schema.Number,
+  pageCount: Schema.Number,
+  total: Schema.Number,
+});
+export type AdministrationCustomerReservationPage =
+  typeof AdministrationCustomerReservationPage.Type;
+
+/**
+ * Each discount mutation as an administration operation. Changing who may
+ * claim a code or voucher, or a customer's discount group, is destructive:
+ * `dhw` confirms it like a deletion.
+ */
+export const discountMutationOperations = {
+  field: "mutation",
+  discriminator: "kind",
+  operations: {
+    "create-discount": writeOperation({ idempotent: true }),
+    "update-discount": writeOperation({ idempotent: true }),
+    "delete-discount": destructiveOperation({
+      idempotent: true,
+      preview: readPreview("administration.getDiscountDashboard"),
+    }),
+    "create-code": writeOperation({ idempotent: true }),
+    "create-customer-code": writeOperation({ idempotent: true }),
+    "update-code": writeOperation({ idempotent: true }),
+    "delete-code": destructiveOperation({
+      idempotent: true,
+      preview: readPreviewWithArguments(
+        { codeId: "id" },
+        "administration.getDiscountCode"
+      ),
+    }),
+    "add-code-customer": destructiveOperation({
+      idempotent: true,
+      preview: readPreview("administration.getDiscountCode"),
+    }),
+    "remove-code-customer": destructiveOperation({
+      idempotent: true,
+      preview: readPreview("administration.getDiscountCode"),
+    }),
+    "make-code-unrestricted": destructiveOperation({
+      idempotent: true,
+      preview: readPreview("administration.getDiscountCode"),
+    }),
+    "create-voucher": writeOperation({ idempotent: true }),
+    "create-customer-voucher": writeOperation({ idempotent: true }),
+    "update-voucher": writeOperation({ idempotent: true }),
+    "delete-voucher": destructiveOperation({
+      idempotent: true,
+      preview: readPreviewWithArguments(
+        { voucherId: "id" },
+        "administration.getVoucher"
+      ),
+    }),
+    "add-voucher-customer": destructiveOperation({
+      idempotent: true,
+      preview: readPreview("administration.getVoucher"),
+    }),
+    "remove-voucher-customer": destructiveOperation({
+      idempotent: true,
+      preview: readPreview("administration.getVoucher"),
+    }),
+    "make-voucher-unrestricted": destructiveOperation({
+      idempotent: true,
+      preview: readPreview("administration.getVoucher"),
+    }),
+    "set-customer-discount-group": destructiveOperation({
+      idempotent: true,
+      preview: readPreview("administration.getCustomer"),
+    }),
+  } satisfies Record<
+    AdministrationDiscountMutation["kind"],
+    AdministrationOperationBehavior["Service"]
+  >,
+};
+
+export const AdministrationDiscount = Schema.Struct({
+  id: AdministrationStoredDiscountId,
+  labels: AdministrationStoredDiscountLabels,
+  adjustment: AdministrationDiscountAdjustment,
+  products: Schema.Array(AdministrationWorkspaceProductTarget),
+  codeCount: Schema.Number,
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+});
+export type AdministrationDiscount = typeof AdministrationDiscount.Type;
+
+export const AdministrationDiscountDashboard = Schema.Struct({
+  discounts: Schema.Array(AdministrationDiscount),
+  codes: Schema.Array(AdministrationDiscountCode),
+  vouchers: Schema.Array(AdministrationVoucher).pipe(
+    Schema.withDecodingDefaultTypeKey(Effect.succeed([]))
+  ),
+  calendar: Schema.Struct({
+    events: Schema.Array(AdministrationCalendarSale),
+    unavailable: Schema.Boolean,
+    calendarUrl: Schema.String,
+    from: Schema.String,
+    to: Schema.String,
+  }),
+});
+export type AdministrationDiscountDashboard =
+  typeof AdministrationDiscountDashboard.Type;
+
+export const AdministrationDiscountCodeDetail = Schema.Struct({
+  code: AdministrationDiscountCode,
+  discountLabel: Schema.String,
+  customers: Schema.Array(
+    Schema.Struct({
+      customerId: AdministrationDotyposCustomerId,
+      customer: Schema.NullOr(AdministrationExternalCustomer),
+    })
+  ),
+  claims: Schema.Array(AdministrationDiscountCodeClaim),
+});
+export type AdministrationDiscountCodeDetail =
+  typeof AdministrationDiscountCodeDetail.Type;
+
+export const AdministrationVoucherDetail = Schema.Struct({
+  voucher: AdministrationVoucher,
+  customers: Schema.Array(
+    Schema.Struct({
+      customerId: AdministrationDotyposCustomerId,
+      customer: Schema.NullOr(AdministrationExternalCustomer),
+    })
+  ),
+  claims: Schema.Array(AdministrationVoucherClaim),
+});
+export type AdministrationVoucherDetail =
+  typeof AdministrationVoucherDetail.Type;
+
+export const CliSessionAdministration = Schema.Struct({
+  ...CliSession.fields,
+  revokedAt: Schema.NullOr(Schema.String),
+});
+export type CliSessionAdministration = typeof CliSessionAdministration.Type;
+
+export const RenameCliSession = Schema.Struct({ clientName: CliClientName });
+export type RenameCliSession = typeof RenameCliSession.Type;
+
+export const CliSessionMutationResult = Schema.Struct({
+  changed: Schema.Boolean,
+});
+export type CliSessionMutationResult = typeof CliSessionMutationResult.Type;
+
+export const AdminCliApi = HttpApiGroup.make("cli")
+  .add(
+    HttpApiEndpoint.get("getInfo", "/info", {
+      success: AdminCliInfo,
+    }).annotate(CliOnly, {
+      reason: "Reports the server's dhw compatibility to the CLI.",
+    })
+  )
+  .add(
+    HttpApiEndpoint.post("startAuthentication", "/auth", {
+      payload: StartCliAuthentication,
+      success: StartedCliAuthentication,
+      error: [
+        CliAuthenticationRateLimited.schema,
+        CliServiceUnavailable.schema,
+      ],
+    }).annotate(CliOnly, {
+      reason: "CLI sign-in handshake; it hands out CLI credentials.",
+    })
+  )
+  .add(
+    HttpApiEndpoint.get("getAuthenticationStatus", "/status", {
+      query: { code: CliAuthenticationCode },
+      success: CliAuthenticationStatus,
+      error: CliServiceUnavailable.schema,
+    }).annotate(CliOnly, {
+      reason: "CLI sign-in handshake; it hands out CLI credentials.",
+    })
+  )
+  .add(
+    HttpApiEndpoint.post("exchangeGrant", "/grant", {
+      payload: ExchangeCliGrant,
+      success: GrantedCliSession,
+      error: [CliGrantRejected.schema, CliServiceUnavailable.schema],
+    }).annotate(CliOnly, {
+      reason: "CLI sign-in handshake; it hands out CLI credentials.",
+    })
+  )
+  .add(
+    HttpApiEndpoint.get("getCurrentSession", "/session", {
+      success: CliSession,
+    })
+      .middleware(CliBearerAuthentication)
+      .annotate(CliOnly, { reason: "Reports the calling CLI session." })
+  )
+  .prefix("/api/v1/cli");
+
+/**
+ * The first `dhw` that decodes every invoice `source`, including invoices
+ * issued through an AI assistant. Released binaries fail to decode a
+ * `source` they don't know, such as `assistant`, and declared no
+ * `CliInputInvalid` on the invoice reads, so an older one is refused with a
+ * `CliServiceUnavailable` it prints.
+ */
+export const invoicesMinimumDhwVersion = DhwVersion.make("1.25.0");
+
+/**
+ * The first `dhw` that sends the cancellation input in its current shape.
+ * Released binaries before it send a different input, and declared no
+ * `CliInputInvalid` on the operation, so an older one is refused with a
+ * `CliServiceUnavailable` it prints.
+ */
+export const reservationsMinimumDhwVersion = DhwVersion.make("1.36.1");
+
+/**
+ * The first `dhw` that decodes Team Table in reservations, customer histories
+ * and discount targets. An older one would fail to decode a list with a Team
+ * Table reservation, and would drop a discount's Team Table target and then
+ * write the rest back. Those operations declared no `CliInputInvalid` from
+ * their first release, so an older one is refused with a
+ * `CliServiceUnavailable` it prints.
+ */
+export const teamTableMinimumDhwVersion = DhwVersion.make("1.43.0");
+
+export const AdminCliAdministrationApi = HttpApiGroup.make("administration")
+  .add(
+    HttpApiEndpoint.get("getOverview", "/overview", {
+      success: AdministrationOverview,
+    }).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    HttpApiEndpoint.get(
+      "getReservationActivity",
+      "/overview/reservation-activity",
+      { success: AdministrationReservationActivity }
+    ).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    HttpApiEndpoint.get("listReservations", "/reservations", {
+      query: AdministrationReservationQuery,
+      success: AdministrationReservationPage,
+    })
+      .annotate(AdministrationOperationBehavior, readOperation)
+      .pipe(requiresDhw(teamTableMinimumDhwVersion, "CliServiceUnavailable"))
+  )
+  .add(
+    HttpApiEndpoint.get(
+      "getReservationAudit",
+      "/reservations/:reservationId/audit",
+      {
+        params: { reservationId: AdministrationWorkspaceReservationId },
+        query: AdministrationReservationAuditQuery,
+        success: AdministrationReservationAuditPage,
+        error: CliResourceNotFound.schema,
+      }
+    ).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    HttpApiEndpoint.get("getReservation", "/reservations/:reservationId", {
+      params: { reservationId: AdministrationWorkspaceReservationId },
+      success: AdministrationReservationDetail,
+      error: CliResourceNotFound.schema,
+    })
+      .annotate(AdministrationOperationBehavior, readOperation)
+      .pipe(requiresDhw(teamTableMinimumDhwVersion, "CliServiceUnavailable"))
+  )
+  .add(
+    HttpApiEndpoint.post(
+      "cancelReservation",
+      "/reservations/:reservationId/cancellation",
+      {
+        params: { reservationId: AdministrationWorkspaceReservationId },
+        payload: AdministrationReservationCancellationInput,
+        success: AdministrationReservationCancellationResult,
+        error: [
+          CliMutationRejected.schema,
+          CliResourceNotFound.schema,
+          CliServiceUnavailable.schema,
+        ],
+      }
+    )
+      .annotate(HttpApi.PayloadParseOptions, administrationInputParseOptions)
+      .annotate(
+        AdministrationOperationBehavior,
+        destructiveOperation({
+          idempotent: false,
+          preview: readPreview("administration.getReservation"),
+        })
+      )
+      .pipe(requiresDhw(reservationsMinimumDhwVersion, "CliServiceUnavailable"))
+  )
+  .add(
+    HttpApiEndpoint.post(
+      "restoreReservation",
+      "/reservations/:reservationId/restoration",
+      {
+        params: { reservationId: AdministrationWorkspaceReservationId },
+        payload: AdministrationReservationRestorationInput,
+        success: AdministrationReservationRestorationResult,
+        error: [
+          CliMutationRejected.schema,
+          CliResourceNotFound.schema,
+          CliServiceUnavailable.schema,
+        ],
+      }
+    )
+      .annotate(HttpApi.PayloadParseOptions, administrationInputParseOptions)
+      .annotate(
+        AdministrationOperationBehavior,
+        destructiveOperation({
+          idempotent: false,
+          preview: readPreview("administration.getReservation"),
+        })
+      )
+  )
+  .add(
+    HttpApiEndpoint.post(
+      "retryReservationWithdrawal",
+      "/reservations/:reservationId/withdrawal/retry",
+      {
+        params: { reservationId: AdministrationWorkspaceReservationId },
+        success: AdministrationWithdrawalRetryResult,
+        error: [CliResourceNotFound.schema, CliServiceUnavailable.schema],
+      }
+    ).annotate(
+      AdministrationOperationBehavior,
+      destructiveOperation({
+        idempotent: false,
+        preview: readPreview("administration.getReservation"),
+      })
+    )
+  )
+  .add(
+    HttpApiEndpoint.get("listHeldPassWithdrawals", "/passes/held-withdrawals", {
+      success: AdministrationHeldPassWithdrawals,
+    }).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    HttpApiEndpoint.get("listHeldPassChanges", "/passes/held-changes", {
+      success: AdministrationHeldPassChanges,
+    }).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    HttpApiEndpoint.post(
+      "retryPassWithdrawal",
+      "/passes/:passId/withdrawal/retry",
+      {
+        params: { passId: AdministrationPassId },
+        success: AdministrationPassWithdrawalRetryResult,
+        error: [CliResourceNotFound.schema, CliServiceUnavailable.schema],
+      }
+    ).annotate(
+      AdministrationOperationBehavior,
+      destructiveOperation({
+        idempotent: false,
+        preview: readPreview("administration.listHeldPassWithdrawals"),
+      })
+    )
+  )
+  .add(
+    HttpApiEndpoint.post(
+      "mutateReservationAccess",
+      "/reservations/:reservationId/access",
+      {
+        params: { reservationId: AdministrationWorkspaceReservationId },
+        payload: Schema.Struct({
+          requestId: CliMutationRequestId,
+          mutation: AdministrationReservationAccessMutation,
+        }),
+        success: AdministrationReservationAccessGrant,
+        error: [
+          CliMutationInProgress.schema,
+          CliResourceNotFound.schema,
+          CliMutationRejected.schema,
+          CliServiceUnavailable.schema,
+        ],
+      }
+    )
+      .annotate(HttpApi.PayloadParseOptions, administrationInputParseOptions)
+      .annotate(
+        AdministrationOperationVariants,
+        reservationAccessMutationOperations
+      )
+  )
+  .add(
+    HttpApiEndpoint.get("findReservation", "/reservations/find", {
+      query: AdministrationReservationLookupQuery,
+      success: AdministrationReservationLookupResult,
+    }).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    HttpApiEndpoint.get("listBookings", "/bookings", {
+      query: AdministrationBookingQuery,
+      success: AdministrationBookingPage,
+    }).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    HttpApiEndpoint.get("getBooking", "/bookings/:bookingId", {
+      params: { bookingId: AdministrationDotyposReservationId },
+      success: AdministrationBookingDetail,
+      error: CliResourceNotFound.schema,
+    }).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    HttpApiEndpoint.get("listOrders", "/orders", {
+      query: AdministrationOrderQuery,
+      success: AdministrationOrderList,
+    }).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    HttpApiEndpoint.get("getOrder", "/orders/:orderId", {
+      params: { orderId: AdministrationNexiOrderId },
+      success: AdministrationOrder,
+    }).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    HttpApiEndpoint.get("listOperations", "/operations", {
+      query: AdministrationOperationQuery,
+      success: AdministrationOperationList,
+    }).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    HttpApiEndpoint.get("getOperation", "/operations/:operationId", {
+      params: { operationId: AdministrationNexiOperationId },
+      success: AdministrationOperationDetail,
+    }).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    HttpApiEndpoint.get("listCustomers", "/customers", {
+      query: AdministrationCustomerQuery,
+      success: AdministrationCustomerPage,
+    }).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    HttpApiEndpoint.get("searchCustomers", "/customers/search", {
+      query: AdministrationCustomerSearchQuery,
+      success: AdministrationCustomerSearchResult,
+    }).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    HttpApiEndpoint.get("getCustomer", "/customers/:customerId", {
+      params: { customerId: AdministrationDotyposCustomerId },
+      success: AdministrationCustomerDetail,
+    })
+      .annotate(AdministrationOperationBehavior, readOperation)
+      .pipe(requiresDhw(teamTableMinimumDhwVersion, "CliServiceUnavailable"))
+  )
+  .add(
+    HttpApiEndpoint.get(
+      "getCustomerReservationActivity",
+      "/customers/:customerId/reservation-activity",
+      {
+        params: { customerId: AdministrationDotyposCustomerId },
+        success: AdministrationCustomerReservationActivity,
+      }
+    ).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    HttpApiEndpoint.get(
+      "listCustomerReservations",
+      "/customers/:customerId/reservations",
+      {
+        params: { customerId: AdministrationDotyposCustomerId },
+        query: AdministrationCustomerReservationsQuery,
+        success: AdministrationCustomerReservationPage,
+      }
+    )
+      .annotate(AdministrationOperationBehavior, readOperation)
+      .pipe(requiresDhw(teamTableMinimumDhwVersion, "CliServiceUnavailable"))
+  )
+  .add(
+    HttpApiEndpoint.get("getDiscountDashboard", "/discounts", {
+      success: AdministrationDiscountDashboard,
+    })
+      .annotate(AdministrationOperationBehavior, readOperation)
+      .pipe(requiresDhw(teamTableMinimumDhwVersion, "CliServiceUnavailable"))
+  )
+  .add(
+    HttpApiEndpoint.get("listDiscountGroups", "/discount-groups", {
+      success: AdministrationDiscountGroupList,
+    }).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    HttpApiEndpoint.get("getDiscountCode", "/codes/:codeId", {
+      params: { codeId: AdministrationDiscountCodeId },
+      success: AdministrationDiscountCodeDetail,
+      error: CliResourceNotFound.schema,
+    }).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    HttpApiEndpoint.get("getVoucher", "/vouchers/:voucherId", {
+      params: { voucherId: AdministrationVoucherId },
+      success: AdministrationVoucherDetail,
+      error: CliResourceNotFound.schema,
+    }).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    HttpApiEndpoint.get("listInvoices", "/invoices", {
+      query: AdministrationInvoiceQuery,
+      success: AdministrationInvoicePage,
+    })
+      .annotate(AdministrationOperationBehavior, readOperation)
+      .pipe(requiresDhw(invoicesMinimumDhwVersion, "CliServiceUnavailable"))
+  )
+  .add(
+    HttpApiEndpoint.get("getInvoice", "/invoices/:invoiceId", {
+      params: { invoiceId: AdministrationInvoiceId },
+      success: AdministrationInvoiceDetail,
+      error: [CliResourceNotFound.schema, CliServiceUnavailable.schema],
+    })
+      .annotate(AdministrationOperationBehavior, readOperation)
+      .pipe(requiresDhw(invoicesMinimumDhwVersion, "CliServiceUnavailable"))
+  )
+  .add(
+    HttpApiEndpoint.get("getInvoicePdf", "/invoices/:invoiceId/pdf", {
+      params: { invoiceId: AdministrationInvoiceId },
+      success: AdministrationInvoicePdf,
+      error: [CliResourceNotFound.schema, CliServiceUnavailable.schema],
+    }).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    // The corrective document (credit note) of a cancelled invoice, archived
+    // or not; an invoice that isn't cancelled has none.
+    HttpApiEndpoint.get(
+      "getInvoiceCorrectiveDocumentPdf",
+      "/invoices/:invoiceId/corrective-document/pdf",
+      {
+        params: { invoiceId: AdministrationInvoiceId },
+        success: AdministrationInvoicePdf,
+        error: [CliResourceNotFound.schema, CliServiceUnavailable.schema],
+      }
+    ).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    // One partial credit note PDF issued against an invoice.
+    HttpApiEndpoint.get(
+      "getInvoicePartialCreditPdf",
+      "/invoices/:invoiceId/credit-notes/:creditNoteId/pdf",
+      {
+        params: {
+          invoiceId: AdministrationInvoiceId,
+          creditNoteId: AdministrationCorrectiveDocumentId,
+        },
+        success: AdministrationInvoicePdf,
+        error: [CliResourceNotFound.schema, CliServiceUnavailable.schema],
+      }
+    ).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    // Issues a partial credit note reducing a live invoice by the specified
+    // amount without cancelling the invoice or its reservation.
+    HttpApiEndpoint.post("creditInvoice", "/invoices/:invoiceId/credit-notes", {
+      params: { invoiceId: AdministrationInvoiceId },
+      payload: AdministrationInvoicePartialCreditInput,
+      success: AdministrationInvoicePartialCreditResult,
+      error: [
+        CliMutationRejected.schema,
+        CliResourceNotFound.schema,
+        CliServiceUnavailable.schema,
+      ],
+    })
+      .annotate(HttpApi.PayloadParseOptions, administrationInputParseOptions)
+      .annotate(
+        AdministrationOperationBehavior,
+        destructiveOperation({
+          idempotent: true,
+          preview: readPreview("administration.getInvoice"),
+        })
+      )
+  )
+  .add(
+    HttpApiEndpoint.get(
+      "getInvoiceCreationDefaults",
+      "/invoices/creation-defaults",
+      { success: AdministrationInvoiceCreationDefaults }
+    ).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    // A read: it renders the unsaved invoice and writes nothing. POST only
+    // because it takes the invoice as a body.
+    HttpApiEndpoint.post("previewInvoice", "/invoices/preview", {
+      payload: AdministrationInvoiceCreateInput,
+      success: AdministrationInvoicePdf,
+      error: [CliMutationRejected.schema, CliServiceUnavailable.schema],
+    })
+      .annotate(HttpApi.PayloadParseOptions, administrationInputParseOptions)
+      .annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    HttpApiEndpoint.post("createInvoice", "/invoices", {
+      payload: AdministrationInvoiceCreateInput,
+      success: AdministrationInvoiceCreateResult,
+      error: [
+        CliMutationInProgress.schema,
+        CliMutationRejected.schema,
+        CliServiceUnavailable.schema,
+      ],
+    })
+      .annotate(HttpApi.PayloadParseOptions, administrationInputParseOptions)
+      .annotate(
+        AdministrationOperationBehavior,
+        destructiveOperation({
+          idempotent: true,
+          preview: readPreview("administration.previewInvoice"),
+        })
+      )
+  )
+  .add(
+    HttpApiEndpoint.post("createStandaloneAccessCode", "/access-codes", {
+      payload: AdministrationStandaloneAccessCodeCreateRequest,
+      success: AdministrationStandaloneAccessCodeCreationOutcome,
+      error: [
+        CliMutationInProgress.schema,
+        CliMutationRejected.schema,
+        CliMutationUncertain.schema,
+        CliServiceUnavailable.schema,
+        CliStandaloneAccessCodeCleanupRequired.schema,
+        CliStandaloneAccessCodeReconciled.schema,
+      ],
+    })
+      .annotate(HttpApi.PayloadParseOptions, administrationInputParseOptions)
+      .annotate(HttpApi.SuccessParseOptions, administrationInputParseOptions)
+      .annotate(
+        AdministrationOperationBehavior,
+        destructiveOperation({ idempotent: true })
+      )
+  )
+  .add(
+    // Refused with the code email_already_accepted when the provider took the
+    // email before with other content; its recipient most likely has it.
+    HttpApiEndpoint.post("resendInvoice", "/invoices/:invoiceId/resend", {
+      params: { invoiceId: AdministrationInvoiceId },
+      success: AdministrationInvoiceRetryResult,
+      error: [
+        CliMutationRejected.schema,
+        CliResourceNotFound.schema,
+        CliServiceUnavailable.schema,
+      ],
+    }).annotate(
+      AdministrationOperationBehavior,
+      destructiveOperation({
+        idempotent: false,
+        preview: readPreview("administration.getInvoice"),
+      })
+    )
+  )
+  .add(
+    // Issues the corrective document and sends the notices the plan in
+    // `getInvoice` shows; a replay answers `already_cancelled` and sends
+    // nothing again. Refusals carry a code: reservation_confirmation_required,
+    // confirmation_stale, reservation_cancellation_in_progress (409), and
+    // document_unavailable (503).
+    HttpApiEndpoint.post("cancelInvoice", "/invoices/:invoiceId/cancellation", {
+      params: { invoiceId: AdministrationInvoiceId },
+      payload: AdministrationInvoiceCancellationInput,
+      success: AdministrationInvoiceCancellationResult,
+      error: [
+        CliMutationRejected.schema,
+        CliResourceNotFound.schema,
+        CliServiceUnavailable.schema,
+      ],
+    })
+      .annotate(HttpApi.PayloadParseOptions, administrationInputParseOptions)
+      .annotate(
+        AdministrationOperationBehavior,
+        destructiveOperation({
+          idempotent: true,
+          preview: readPreview("administration.getInvoice"),
+        })
+      )
+  )
+  .add(
+    // Hides a cancelled invoice from the Admin UI; the API still reads it.
+    // A live invoice is refused with the code not_cancelled.
+    HttpApiEndpoint.post("archiveInvoice", "/invoices/:invoiceId/archive", {
+      params: { invoiceId: AdministrationInvoiceId },
+      success: AdministrationInvoiceArchiveResult,
+      error: [
+        CliMutationRejected.schema,
+        CliResourceNotFound.schema,
+        CliServiceUnavailable.schema,
+      ],
+    }).annotate(
+      AdministrationOperationBehavior,
+      destructiveOperation({
+        idempotent: true,
+        preview: readPreview("administration.getInvoice"),
+      })
+    )
+  )
+  .add(
+    // Records that a manual invoice issued as unpaid was paid, which can't be
+    // undone. Repeating the same date changes nothing. Refusals carry a code:
+    // already_paid, cancelled, payment_not_requested, payment_date_in_future.
+    HttpApiEndpoint.post("markInvoicePaid", "/invoices/:invoiceId/payment", {
+      params: { invoiceId: AdministrationInvoiceId },
+      payload: AdministrationInvoicePaymentInput,
+      success: AdministrationInvoicePaymentResult,
+      error: [
+        CliMutationRejected.schema,
+        CliResourceNotFound.schema,
+        CliServiceUnavailable.schema,
+      ],
+    })
+      .annotate(HttpApi.PayloadParseOptions, administrationInputParseOptions)
+      .annotate(
+        AdministrationOperationBehavior,
+        destructiveOperation({
+          idempotent: true,
+          preview: readPreview("administration.getInvoice"),
+        })
+      )
+  )
+  .add(
+    HttpApiEndpoint.get("listSessions", "/sessions", {
+      success: Schema.Array(CliSessionAdministration),
+    }).annotate(AdministrationOperationBehavior, readOperation)
+  )
+  .add(
+    HttpApiEndpoint.post("mutateDiscounts", "/discounts/mutations", {
+      payload: Schema.Struct({
+        requestId: CliMutationRequestId,
+        mutation: AdministrationDiscountMutation,
+      }),
+      success: AdministrationDiscountMutationResult,
+      error: [
+        CliMutationInProgress.schema,
+        CliMutationRejected.schema,
+        CliResourceNotFound.schema,
+      ],
+    })
+      .annotate(HttpApi.PayloadParseOptions, administrationInputParseOptions)
+      .annotate(AdministrationOperationVariants, discountMutationOperations)
+      .pipe(requiresDhw(teamTableMinimumDhwVersion, "CliServiceUnavailable"))
+  )
+  .add(
+    HttpApiEndpoint.patch("renameSession", "/sessions/:sessionId", {
+      params: { sessionId: CliSessionId },
+      payload: RenameCliSession,
+      success: CliSessionMutationResult,
+      error: CliResourceNotFound.schema,
+    }).annotate(
+      AdministrationOperationBehavior,
+      writeOperation({ idempotent: true })
+    )
+  )
+  .add(
+    HttpApiEndpoint.delete("revokeSession", "/sessions/:sessionId", {
+      params: { sessionId: CliSessionId },
+      success: CliSessionMutationResult,
+    }).annotate(
+      AdministrationOperationBehavior,
+      destructiveOperation({
+        idempotent: true,
+        preview: readPreview("administration.listSessions"),
+      })
+    )
+  )
+  .pipe(administrationOperationGroup);

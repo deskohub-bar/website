@@ -1,0 +1,16 @@
+export {
+  type EmailCustomerFieldOption,
+  type EmailCustomerFieldPath,
+  type EmailScalarValueOption,
+  type EmailValueKind,
+  emailCustomerFieldOptions,
+  emailCustomerFieldPathLabel,
+  emailCustomerScalarPaths,
+  emailListSortPaths,
+  emailScalarValueOptions,
+  emailUrlValueOptions,
+  emailValueKind,
+  emailValueReferenceLabel,
+  selectedEmailCustomerField,
+  selectedEmailCustomerFieldPaths,
+} from "@deskohub/workspace-domain/features/emails/admin/editor/email-value-options";

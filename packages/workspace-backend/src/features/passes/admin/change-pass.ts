@@ -1,0 +1,145 @@
+import type { SupportedLocale } from "@deskohub/i18n/locale-registry";
+import { reportAnswer } from "@deskohub/workspace-domain/features/admin-cli/administration-action";
+import { orderIdSchema } from "@deskohub/workspace-domain/features/order/order";
+import { eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { WorkspaceDatabase } from "../../../db/database.service";
+import { passAdministrationChanges, passPurchases } from "../../../db/schema";
+import { choosePassHolder } from "../../account/backend/customer-account-by-email";
+import { CoworkPassesReleaseGate } from "../backend/cowork-passes-release-gate";
+import type { UnlimitedPassAdmissionError } from "../backend/unlimited-pass-orders";
+import { resolvePassHolderCustomer } from "../backend/unlimited-pass-purchase";
+import { applyPackAdjustment } from "./apply-pass-adjustment";
+import { beginUnlimitedPassChange } from "./begin-unlimited-pass-change";
+import { completePassChange } from "./complete-pass-change";
+import { grantPass } from "./grant-pass";
+import type { passActionInputSchema } from "./pass-action-input";
+import { PassChangeRefused } from "./pass-change-records";
+
+const admissionRefusals = {
+  "holder-unavailable": "holder-unavailable",
+  "overlapping-pass": "overlapping-pass",
+  "renewal-unavailable": "changed",
+  "draft-changed": "changed",
+  "purchase-conflict": "changed",
+} as const satisfies Record<
+  UnlimitedPassAdmissionError["reason"],
+  PassChangeRefused["reason"]
+>;
+
+const passChangeStatus = (change: {
+  readonly completedAt: Temporal.Instant | null;
+  readonly failedAt: Temporal.Instant | null;
+}) => {
+  if (change.completedAt) return "completed" as const;
+  if (change.failedAt) return "failed" as const;
+  return "pending" as const;
+};
+
+/**
+ * Grants, reassigns, shortens or cancels a pass as the current administrator
+ * asked, then waits briefly for the change to settle. A pass change the
+ * released passes area doesn't offer reads as a missing pass.
+ */
+export const changePass = Effect.fn("changePass")(function* (
+  { requestId, reason, change }: typeof passActionInputSchema.Type,
+  locale: SupportedLocale
+) {
+  const gate = yield* CoworkPassesReleaseGate;
+  if (!(yield* gate.isOpen))
+    return yield* new PassChangeRefused({ reason: "not-found" });
+  const { db } = yield* WorkspaceDatabase;
+  const chooseHolder = Effect.fnUntraced(function* (email: string) {
+    const holder = yield* choosePassHolder(email);
+    if (!holder)
+      return yield* new PassChangeRefused({ reason: "holder-unavailable" });
+    return holder;
+  });
+  const record = yield* Effect.gen(function* () {
+    if (change._tag === "grant") {
+      const holder = yield* chooseHolder(change.email);
+      return yield* grantPass(
+        {
+          requestId,
+          reason,
+          passId: orderIdSchema.make(requestId),
+          change: {
+            _tag: "grant",
+            selection: change.selection,
+            holderAccountId: holder.accountId,
+          },
+        },
+        locale,
+        change.recipientName,
+        holder.newLoginEmail
+      );
+    }
+    const [pass] = yield* db
+      .select({ product: passPurchases.product })
+      .from(passPurchases)
+      .where(eq(passPurchases.id, change.passId));
+    if (!pass) return yield* new PassChangeRefused({ reason: "not-found" });
+    if (change._tag === "reassign") {
+      const holder = yield* chooseHolder(change.email);
+      const holderCustomerId =
+        pass.product === "unlimited"
+          ? yield* resolvePassHolderCustomer({
+              ...holder,
+              email: change.email,
+              recipientName: change.recipientName,
+            })
+          : undefined;
+      const input = {
+        requestId,
+        reason,
+        passId: change.passId,
+        change: {
+          _tag: "reassign" as const,
+          expectedHolderAccountId: change.expectedHolderAccountId,
+          expectedHolderVersion: change.expectedHolderVersion,
+          holderAccountId: holder.accountId,
+          ...(holderCustomerId && { holderCustomerId }),
+        },
+      };
+      return pass.product === "unlimited"
+        ? yield* beginUnlimitedPassChange(input, holder.newLoginEmail)
+        : yield* applyPackAdjustment(input, holder.newLoginEmail);
+    }
+    const input = { requestId, reason, passId: change.passId, change };
+    return pass.product === "unlimited"
+      ? yield* beginUnlimitedPassChange(input)
+      : yield* applyPackAdjustment(input);
+  }).pipe(
+    Effect.catchTags({
+      UnlimitedPassCapacityUnavailable: () =>
+        Effect.fail(new PassChangeRefused({ reason: "capacity" })),
+      UnlimitedPassAdmissionError: ({ reason }) =>
+        Effect.fail(
+          new PassChangeRefused({ reason: admissionRefusals[reason] })
+        ),
+    })
+  );
+  // Another run can settle a change this one gives up on.
+  const latestChange = db
+    .select()
+    .from(passAdministrationChanges)
+    .where(eq(passAdministrationChanges.requestId, record.requestId))
+    .pipe(
+      Effect.map(([latest]) => latest ?? record),
+      Effect.orElseSucceed(() => record)
+    );
+  const status = passChangeStatus(
+    passChangeStatus(record) === "pending"
+      ? yield* completePassChange(record).pipe(
+          Effect.timeout("16 seconds"),
+          Effect.catch(() => latestChange)
+        )
+      : record
+  );
+  yield* reportAnswer(status, {
+    completed: "changed",
+    failed: { failed: "PassChangeFailed" },
+    pending: "pending",
+  });
+  return { passId: record.passId, status };
+});
